@@ -15,7 +15,7 @@ export const COMMANDS = [
   { name: '/hooks', args: '[list|add|enable|disable|remove]', description: 'Configure task and tool lifecycle shell hooks', group: 'Configure', aliases: [] },
   { name: '/subagents', args: '[allow [read-only|auto-edit]|deny|show <id>|cancel <id>]', description: 'Authorize delegation and inspect background agents', group: 'Configure', aliases: ['/agents'] },
   { name: '/skills', args: '[list|show|use|off|add] [name/path]', description: 'Browse, activate, or import SKILL.md workflows', group: 'Configure', aliases: [] },
-  { name: '/config', args: '[set <key> <value>]', description: 'Inspect or update this provider’s settings', group: 'Configure', aliases: [] },
+  { name: '/config', args: '[set <key> [value]]', description: 'Inspect or update harness and provider settings', group: 'Configure', aliases: [] },
   { name: '/reasoning', args: '[level|status|models|configure|reset]', description: 'Choose model-specific reasoning, including xhigh and max where supported', group: 'Configure', aliases: [] },
   { name: '/tools', args: '[on|off]', description: 'Toggle workspace tools for this session', group: 'Configure', aliases: [] },
   { name: '/mcp', args: '[add|list|test|auth|env|enable|disable|remove]', description: 'Set up MCP servers and inspect their tools', group: 'Configure', aliases: [] },
@@ -94,7 +94,8 @@ export function commandCompletions(line, { providers = [], models = [], reasonin
     const action = query.split(' ')[0]; values = keys.map(key => ({ value: `${action} ${key}` }));
   }
   if (name === '/config') {
-    values = ['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
+    values = ['maxSteps', 'model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
+    if (query.startsWith('set maxSteps ')) values = [{ value: 'set maxSteps', description: 'Open the step-limit picker' }, ...['default', '30', '60', '100', '200', '500', '1000'].map(value => ({ value: 'set maxSteps ' + value }))];
     if (query.startsWith('set clientIdentity ')) values = ['auto', 'rodas', 'codex', 'claude-code'].map(value => ({ value: 'set clientIdentity ' + value }));
     if (query.startsWith('set userAgent ')) values = [{ value: 'set userAgent default', description: 'Restore the identity preset user agent' }];
   }

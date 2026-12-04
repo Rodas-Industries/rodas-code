@@ -40,6 +40,7 @@ export function select(ui, title, choices, { initial, allowCustom = false, custo
       if (key.name === 'paste-end' || key.sequence === '\x1b[201~') { pasted = false; return; }
       if (key.ctrl && ['c', 'd'].includes(key.name) || key.name === 'escape') return finish(null);
       const items = matches();
+      if (!pasted && ['wheelup', 'wheeldown'].includes(key.name)) { selected = Math.max(0, Math.min(items.length - 1, selected + (key.name === 'wheelup' ? -3 : 3))); return; }
       if (!pasted && ['up', 'down', 'tab', 'pageup', 'pagedown', 'home', 'end'].includes(key.name)) {
         if (!items.length) return;
         const step = ['up', 'pageup'].includes(key.name) || key.name === 'tab' && key.shift ? -1 : 1;
@@ -136,9 +137,9 @@ export function compose(ui, { complete = () => [], status = '', indicator = '●
       } else {
         lines.push('  ' + ui.c('36', single(typeof indicator === 'function' ? indicator() : indicator)) + ui.muted(' ' + (single(typeof status === 'function' ? status() : status) || 'Ready') + (pasted ? ' · pasting' : '')));
         if (hint) lines.push(ui.muted('  ' + hint));
-        else if (history && !value()) lines.push(ui.muted('  / commands   Shift+Tab plan/edit   PgUp/PgDn scroll'));
+        else if (history && !value()) lines.push(ui.muted('  / commands   Shift+Tab plan/edit   Wheel/PgUp/PgDn scroll'));
       }
-      const leading = leadingLines({ available: Math.max(0, (ui.viewportRows?.() ?? (ui.output.rows || 24)) - lines.length - 1) });
+      const leading = ui.screen?.active && ui.screen.offset ? [] : leadingLines({ available: Math.max(0, (ui.viewportRows?.() ?? (ui.output.rows || 24)) - lines.length - 1) });
       return { lines: [...leading, ...lines], cursor: { row: leading.length + 1 + lineNumber - first, column: 6 + width(left) } };
     },
     keypress(text, key, finish) {
@@ -151,6 +152,7 @@ export function compose(ui, { complete = () => [], status = '', indicator = '●
         if (key.ctrl && key.name === 't') { ui.transcript.toggle(); return; }
         if (ui.transcript.key(key)) return;
       }
+      if (history && !masked && ui.screen?.active && (['wheelup', 'wheeldown'].includes(key.name) || key.shift && ['up', 'down'].includes(key.name))) { ui.screen.scrollBy((['wheelup', 'up'].includes(key.name) ? 1 : -1) * (key.name.startsWith('wheel') ? 3 : 1)); return; }
       if (history && !masked && ui.screen?.active && ['pageup', 'pagedown'].includes(key.name)) { ui.screen.scrollBy((key.name === 'pageup' ? 1 : -1) * Math.max(1, ui.viewportRows() - 6)); return; }
       if (history && !masked && ui.screen?.active && key.name === 'end' && ui.screen.offset) { ui.screen.scrollBy(-Infinity); return; }
       if (key.ctrl && key.name === 'c') { if (onSubmit) set(''); else if (!history || masked || !chars.length) finish(null); else { set(''); dismissed = true; } return; }

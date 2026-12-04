@@ -1,7 +1,7 @@
 import { resolve, extname } from 'node:path';
 import { manageUpdates, startupUpdates } from './updates.mjs';
 import { stat } from 'node:fs/promises';
-import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION, clientIdentity } from './config.mjs';
+import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION, clientIdentity, DEFAULT_MAX_STEPS, validateMaxSteps, resolveMaxSteps } from './config.mjs';
 import { discoverModels, checkedFetch } from './providers.mjs';
 import { UI, clean } from './ui.mjs';
 import { newSession, saveSession, listSessions, loadSession, forkSession, exportSession, switchSessionProfile } from './session.mjs';
@@ -46,7 +46,7 @@ const HELP = `
     rodas update [check|on|off|status] Manage GitHub updates
     rodas profiles [name]          List profiles or select a default
     rodas providers remove <name>  Remove a provider and its saved keys
-    rodas config set <key> <value>  Edit the active profile
+    rodas config set <key> <value>  Edit harness or provider settings
     rodas sessions                 List saved conversations
     rodas tasks                    List daemon tasks
     rodas stop <task-id>            Stop a running daemon task
@@ -61,7 +61,7 @@ const HELP = `
     --cwd <directory>              Set the agent workspace
     --permission <mode>            ask (default) | read-only | auto-edit | full-access
     --task-mode <mode>             edit (default) | plan (inspect and plan only)
-    --max-steps <number>           Agent iteration limit (default: 30)
+    --max-steps <number>           Override saved iteration limit (default: 30)
     --resume [session-id]          Resume a session (default: latest in workspace)
     --no-tools                     Disable tools; text-only mode
     --json                         Emit JSONL events on stdout
@@ -141,7 +141,13 @@ async function doctor(profile, cwd, ui) {
 function editConfig(config, args, name = config.activeProfile) {
   if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown provider: ${name}`);
   const [action, key, ...rest] = args;
-  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|clientIdentity|userAgent> <value>');
+  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <maxSteps|model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|clientIdentity|userAgent> <value>');
+  if (key === 'maxSteps') {
+    const value = rest.join(' ');
+    if (value === 'default') delete config.maxSteps;
+    else config.maxSteps = validateMaxSteps(Number(value));
+    return;
+  }
   if (!['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
   const value = rest.join(' ');
   if (key === 'responsesInclude' && !['auto', 'true', 'false'].includes(value)) throw new Error('responsesInclude must be auto, true, or false.');
@@ -216,7 +222,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   ui.showThinking = config.showThinking !== false;
   if (command === 'setup') return setup(config, ui, { flags });
   if (command === 'keys') return manageKeys(config, flags.profile || config.activeProfile, args, ui);
-  if (command === 'config') { const name = flags.profile || config.activeProfile; editConfig(config, args, name); await saveConfig(config); ui.info(`Updated ${name}.${args[1]}`); return; }
+  if (command === 'config') { const name = flags.profile || config.activeProfile; editConfig(config, args, name); await saveConfig(config); ui.info(args[1] === 'maxSteps' ? `Saved harness.maxSteps: ${resolveMaxSteps(config)}` : `Updated ${name}.${args[1]}`); return; }
   if (command === 'profiles' || command === 'providers') {
     if (args[0] === 'remove') {
       if (args.length !== 2) throw new Error('Use rodas providers remove <name>.');
@@ -249,8 +255,8 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   const textOutput = interactive && ui.output ? { write: text => ui.write(text) } : process.stdout;
   let mode = flags.permission || (interactive ? 'ask' : 'read-only');
   if (!['ask', 'read-only', 'auto-edit', 'full-access'].includes(mode)) throw new Error('Permission must be ask, read-only, auto-edit, or full-access.');
-  const maxSteps = Number(flags['max-steps'] || 30);
-  if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 1000) throw new Error('--max-steps must be an integer from 1 to 1000.');
+  const stepLimit = () => resolveMaxSteps(config, flags['max-steps']);
+  stepLimit();
   if (interactive && needsSetup(profile)) {
     const name = await setup(config, ui, { flags }); profile = resolveProfile(config, { ...flags, profile: name });
   }
@@ -445,7 +451,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       if (!flags.json) ui.markResponse?.();
       emit({ type: 'turn.started', sessionId: session.id, model: profile.model });
       const options = {
-        profile, session, prompt, cwd, mode, getMode: () => mode, waitPermissions: async () => { await permissionsJob; await taskModeJob; }, maxSteps, noTools: !toolsEnabled, signal: controller.signal, mcp, skills,
+        profile, session, prompt, cwd, mode, getMode: () => mode, waitPermissions: async () => { await permissionsJob; await taskModeJob; }, maxSteps: stepLimit(), noTools: !toolsEnabled, signal: controller.signal, mcp, skills,
         onSubagentHub: hub => { activeHub = hub; },
         onSession: () => { mode = session.permission || mode; ui.screen?.schedule(); ui.taskInput?.controls?.schedule(); },
         onConnection: message => { emit({ type: 'daemon.connection', message }); ui.detail ? ui.detail('Daemon connection', message) : ui.info(message); },
@@ -717,9 +723,21 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         profile = await manageReasoning(config, profile, ui, value, modelCatalog.find(model => model.provider === profile.name && model.id === profile.model));
       }
       else if (name === '/config') {
-        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
+        if (parts.join(' ') === 'set maxSteps') {
+          const selected = await ui.select('Steps per task', [
+            { value: 'default', label: `Default (${DEFAULT_MAX_STEPS} steps)` },
+            ...[60, 100, 200, 500, 1000].map(limit => ({ value: String(limit), label: `${limit} steps` })),
+            { value: 'custom', label: `Custom limit (1 to 1000)${config.maxSteps !== undefined ? ' · saved: ' + config.maxSteps : ''}` },
+          ], { initial: config.maxSteps === undefined || config.maxSteps === DEFAULT_MAX_STEPS ? 'default' : [60, 100, 200, 500, 1000].includes(config.maxSteps) ? String(config.maxSteps) : 'custom' });
+          if (selected == null) continue;
+          const answer = selected === 'custom' ? await ui.question('Steps per task (1 to 1000): ') : selected;
+          if (answer == null || !answer.trim()) continue;
+          parts.push(answer.trim());
+        }
+        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); ui.info(`maxSteps: ${stepLimit()} effective · ${resolveMaxSteps(config)} saved${flags['max-steps'] !== undefined ? ' · --max-steps override active' : ''}`); ui.info('Use /config set maxSteps to choose a saved limit, /config set maxSteps 200 to enter one, or /config set maxSteps default to reset. Applies across providers to subsequent tasks.'); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
         else {
           editConfig(config, parts, profile.name); await saveConfig(config);
+          if (parts[1] === 'maxSteps') { ui.info(`Saved harness.maxSteps: ${resolveMaxSteps(config)}. Next task: ${stepLimit()} steps${flags['max-steps'] !== undefined ? ' (--max-steps override active)' : ''}.`); continue; }
           const key = parts[1]; const next = withCredentials(config, profile.name, { ...profile, [key]: config.profiles[profile.name][key] });
           await chooseProfile(next, { persist: false }); profile = next; ui.info(`Updated ${profile.name}.${key}`);
         }

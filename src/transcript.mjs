@@ -51,6 +51,8 @@ export class TranscriptPanel {
     if (key.name === 'escape' || key.ctrl && ['t', 'c'].includes(key.name)) { this.expanded = false; return true; }
     const height = Math.max(1, (this.ui.viewportRows?.() ?? (this.ui.output.rows || 24)) - 4), total = this.lines().length, end = Math.max(0, total - height);
     const current = this.offset ?? end;
+    if (key.name === 'wheelup') this.offset = Math.max(0, current - 3);
+    if (key.name === 'wheeldown') this.offset = Math.min(end, current + 3);
     if (['up', 'pageup'].includes(key.name)) this.offset = Math.max(0, current - (key.name === 'pageup' ? height : 1));
     if (['down', 'pagedown'].includes(key.name)) this.offset = Math.min(end, current + (key.name === 'pagedown' ? height : 1));
     if (key.name === 'home') this.offset = 0;

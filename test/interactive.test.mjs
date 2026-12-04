@@ -436,6 +436,42 @@ test('interactive provider, permission and key menus switch the correct settings
   assert.ok(!JSON.stringify(ui.logs).includes('secret-primary')); assert.ok(!JSON.stringify(ui.selections).includes('secret-backup'));
   assert.deepEqual(ui.complete('/key ba').map(item => item.value), ['/key backup']);
 });
+test('in-CLI step preferences persist globally, validate without mutation and support picker reset and cancellation', async t => {
+  const { cwd, config } = await environment(t);
+  const ui = script(['/config set maxSteps', '/provider beta', '/config', '/config set maxSteps invalid', '/config set maxSteps 0', '/config set maxSteps 1001', '/config set maxSteps', '/exit'], ['200', null]);
+  await main(['--cwd', cwd], { ui });
+  const saved = await loadConfig(); assert.equal(saved.maxSteps, 200);
+  assert.deepEqual(saved.profiles, config.profiles);
+  assert.ok(ui.logs.includes('maxSteps: 200 effective · 200 saved'));
+  assert.equal(ui.logs.filter(line => line.startsWith('ERROR')).length, 3);
+  const next = script(['/config', '/config set maxSteps', '/config', '/exit'], ['custom'], ['125']);
+  await main(['--cwd', cwd, '--max-steps', '2'], { ui: next });
+  assert.equal((await loadConfig()).maxSteps, 125);
+  assert.ok(next.logs.includes('maxSteps: 2 effective · 125 saved · --max-steps override active'));
+  const reset = script(['/config set maxSteps', '/config', '/exit'], ['default']);
+  await main(['--cwd', cwd], { ui: reset });
+  assert.equal((await loadConfig()).maxSteps, undefined);
+  assert.ok(reset.logs.includes('maxSteps: 30 effective · 30 saved'));
+});
+
+for (const [override, backgroundTasks] of [[false, false], [true, false], [false, true]]) test('changed step preference applies to the next task' + (override ? ' with explicit flag taking precedence' : '') + (backgroundTasks ? ' in the daemon' : ''), async t => {
+  const { cwd, config } = await environment(t); let requests = 0;
+  config.maxSteps = 1;
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => {
+    requests++; res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer('responses', requests % 2 ? { tool: { name: 'list_files', arguments: { path: '.' } } } : { text: 'Completed within the configured limit' })));
+  });
+  await saveConfig(config);
+  const ui = script(['/config set maxSteps 2', 'Inspect the workspace', '/exit']);
+  ui.tool = () => {}; ui.result = () => {};
+  try { await main(['--cwd', cwd, ...(override ? ['--max-steps', '1'] : [])], { ui, backgroundTasks }); }
+  finally { if (backgroundTasks) await manageDaemon('stop'); }
+  assert.equal(requests, override ? 1 : 2, ui.logs.join(String.fromCharCode(10)));
+  assert.equal(ui.logs.some(line => line.startsWith('ERROR')), override, ui.logs.join(String.fromCharCode(10)));
+  if (override) assert.ok(ui.logs.some(line => line.includes('Reached the 1-step limit')));
+  assert.equal((await loadConfig()).maxSteps, 2);
+});
+
 test('session rename, fork, export and picker resume preserve native history and restore provider and model', async t => {
   const { cwd, config } = await environment(t);
   const first = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);

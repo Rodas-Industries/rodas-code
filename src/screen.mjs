@@ -6,7 +6,7 @@ export class TerminalScreen {
     this.ui = ui; this.output = ui.output; this.active = true; this.lines = []; this.partial = ''; this.offset = 0;
     this.resize = () => { this.cache = undefined; this.frame = undefined; this.schedule(); };
     this.output.on('resize', this.resize);
-    this.output.write('\x1b[?1049h\x1b[2J\x1b[H');
+    this.output.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H');
     this.schedule();
   }
   get headerHeight() { return (this.output.rows || 24) < 8 ? 1 : 3; }
@@ -18,9 +18,17 @@ export class TerminalScreen {
     const parts = (this.partial + safe).split('\n'); this.partial = parts.pop(); this.lines.push(...parts);
     this.cache = undefined; this.schedule();
   }
-  clear() { this.lines = []; this.partial = ''; this.offset = 0; this.activityLineIndex = undefined; this.cache = undefined; this.frame = undefined; this.schedule(); }
+  clear() { this.lines = []; this.partial = ''; this.offset = 0; this.anchorEnd = undefined; this.activityLineIndex = undefined; this.cache = undefined; this.frame = undefined; this.schedule(); }
   setPrompt(prompt) { this.prompt = prompt; this.schedule(); }
-  scrollBy(rows) { this.offset = Math.max(0, Math.min(this.maxOffset || 0, this.offset + rows)); this.schedule(); }
+  scrollBy(rows) {
+    const content = this.wrapped(Math.max(1, (this.output.columns || 80) - 1));
+    const available = Math.max(1, this.height - Math.min(this.prompt?.lines.length || 0, this.height));
+    this.maxOffset = Math.max(0, content.length - available);
+    const current = this.anchorEnd === undefined ? this.offset : content.length - this.anchorEnd;
+    this.offset = Math.max(0, Math.min(this.maxOffset, current + rows));
+    this.anchorEnd = this.offset ? content.length - this.offset : undefined;
+    this.schedule();
+  }
   schedule() { if (this.active && !this.scheduled) this.scheduled = setImmediate(() => { this.scheduled = undefined; this.draw(); }); }
   wrapped(columns) {
     if (this.cache?.columns === columns) return this.cache.lines;
@@ -38,13 +46,15 @@ export class TerminalScreen {
     while (header.length < this.headerHeight) header.push('');
     const prompt = this.prompt, promptLines = (prompt?.lines || []).map(line => clip(line, columns)).slice(0, this.height);
     const available = Math.max(0, this.height - promptLines.length), content = this.wrapped(columns);
-    this.maxOffset = Math.max(0, content.length - Math.max(1, available)); this.offset = Math.min(this.offset, this.maxOffset);
+    this.maxOffset = Math.max(0, content.length - Math.max(1, available));
+    this.offset = Math.max(0, Math.min(this.anchorEnd === undefined ? this.offset : content.length - this.anchorEnd, this.maxOffset));
+    this.anchorEnd = this.offset ? content.length - this.offset : undefined;
     const end = Math.max(0, content.length - this.offset), start = Math.max(0, end - available);
     const body = available ? content.slice(start, end) : [];
     const activityRow = this.cache?.activityRow, task = this.ui.taskInput;
     if (task && activityRow !== undefined && activityRow >= start && activityRow < end && available) body[activityRow - start] = clip('  ' + this.ui.c('36', task.indicator()) + ' ' + this.ui.c('1', 'Rodas') + this.ui.muted(' · ' + (task.label || 'Writing response')), columns);
     while (body.length < available) body.push('');
-    if (this.offset && header.length > 1) header[header.length - 1] = this.ui.muted(clip('  ↑ Earlier output · PgUp/PgDn · End latest', columns));
+    if (this.offset && header.length > 1) header[header.length - 1] = this.ui.muted(clip('  ↑ Earlier output · Wheel/PgUp/PgDn · End latest', columns));
     const lines = [...header, ...body, ...promptLines].slice(0, rows);
     while (lines.length < rows) lines.push('');
     const cursor = { row: prompt ? header.length + available + Math.min(prompt.cursor?.row || 0, promptLines.length - 1) : Math.min(rows - 1, header.length + Math.max(0, body.length - 1)), column: Math.min(columns - 1, prompt?.cursor?.column || 0) };
@@ -57,7 +67,7 @@ export class TerminalScreen {
     if (!this.active) return; this.active = false;
     if (this.scheduled) clearImmediate(this.scheduled);
     this.output.removeListener('resize', this.resize);
-    this.output.write('\x1b[0m\x1b[?25h\x1b[?1049l');
+    this.output.write('\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l');
   }
 }
 

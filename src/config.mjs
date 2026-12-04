@@ -4,7 +4,13 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.2';
+export const VERSION = '0.9.3';
+export const DEFAULT_MAX_STEPS = 30;
+export function validateMaxSteps(value, label = 'maxSteps') {
+  if (!Number.isInteger(value) || value < 1 || value > 1000) throw new Error(`${label} must be an integer from 1 to 1000.`);
+  return value;
+}
+export const resolveMaxSteps = (config, override) => validateMaxSteps(override === undefined ? config.maxSteps ?? DEFAULT_MAX_STEPS : Number(override), override === undefined ? 'maxSteps' : '--max-steps');
 export const PROTOCOLS = ['responses', 'messages', 'chat-completions', 'gemini-interactions', 'gemini'];
 export const PRESETS = {
   rodas: { label: 'Rodas Router', baseUrl: 'https://rodasrouter.xyz/v1', protocol: 'responses', apiKeyEnv: 'ROUTER_API_KEY' },
@@ -51,6 +57,7 @@ export async function loadConfig() {
   const config = await readJson(configPath(), defaults());
   if (config.version !== 1 || !config.profiles || Array.isArray(config.profiles) || typeof config.profiles !== 'object' || !Object.hasOwn(config.profiles, config.activeProfile)) throw new Error(`Invalid configuration in ${configPath()}`);
   const credentials = await readJson(credentialsPath(), { version: 1, profiles: {} });
+  if (config.maxSteps !== undefined) validateMaxSteps(config.maxSteps);
   if (credentials.version !== 1 || !credentials.profiles || Array.isArray(credentials.profiles) || typeof credentials.profiles !== 'object') throw new Error(`Invalid credentials file: ${credentialsPath()}`);
   for (const entries of Object.values(credentials.profiles)) {
     if (!Array.isArray(entries) || entries.some(entry => !entry || typeof entry.name !== 'string' || typeof entry.value !== 'string' || !entry.value)) throw new Error(`Invalid credentials file: ${credentialsPath()}`);

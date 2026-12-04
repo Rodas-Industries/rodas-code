@@ -6,6 +6,11 @@ Rodas is a terminal coding agent with file editing, shell tools, MCP, and persis
 
 Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with the official MCP SDK for external tools. No build step.
 
+## in 0.9.3
+
+- Mouse-wheel history scrolling while idle or working, stable scrollback during new output, and enhanced keyboard support for Page Up/Page Down.
+- Saved step limits configurable inside Rodas, with an arrow-key picker, custom values, and a temporary command-line override.
+
 ## in 0.9.2
 
 - Automatic preview update channel for 0.x and semantic prerelease builds, with stable-only updates after moving to a stable 1.0.0 or later build.
@@ -25,7 +30,7 @@ Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with t
 - Broader workspace search and detection of repeated tool loops that make no progress.
 
 ~~~text
-◆ Rodas v0.9.2  coding agent
+◆ Rodas v0.9.3  coding agent
 
   your-model-alias · rodas · responses
   ~/work/my-project
@@ -92,7 +97,7 @@ Build a shareable npm tarball:
 
 ~~~sh
 npm pack
-npm install --global ./rodas-cli-0.9.2.tgz
+npm install --global ./rodas-cli-0.9.3.tgz
 ~~~
 
 `npm pack` runs syntax checks and the test suite first. The tarball contains the executable, source modules, README, license, and dependency declarations. npm installs its MCP SDK dependencies automatically. It includes no local configuration, tests, or credentials. You can share this tarball directly.
@@ -134,14 +139,14 @@ For maintainers: push the project, then publish a GitHub release tagged `v<packa
 To publish and test an update:
 
 1. Push the versioned code and `.github/workflows/release.yml` to `Rodas-Industries/rodas-cli`.
-2. On GitHub, open **Releases**, choose **Create a new release** or **Draft a new release**, and create a tag matching the package version, such as `v0.9.2`, from that commit. Mark `0.x` releases as prereleases. For preview versions after 1.0, use a prerelease suffix such as `v1.1.0-beta.1` and mark the release as a prerelease. Publish stable versions such as `v1.0.0` with the prerelease option unchecked.
-3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.2.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
+2. On GitHub, open **Releases**, choose **Create a new release** or **Draft a new release**, and create a tag matching the package version, such as `v0.9.3`, from that commit. Mark `0.x` releases as prereleases. For preview versions after 1.0, use a prerelease suffix such as `v1.1.0-beta.1` and mark the release as a prerelease. Publish stable versions such as `v1.0.0` with the prerelease option unchecked.
+3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.3.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
 4. From an older installed CLI, run `rodas update check`. This checks immediately, bypassing the daily startup interval, and leaves the installation unchanged.
 5. Run `rodas update` to test downloading, verifying, and installing that release, then run `rodas --version` to confirm the installed version.
 
 Publishing to npm is separate and is not required for GitHub updates. If GitHub Actions is unavailable, you can run `npm pack`, calculate the archive's SHA256, and attach the archive and a `SHA256SUMS` file to the release yourself. Each checksum line must contain the hash, two spaces, and the archive filename.
 
-The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions when `0.9.2` is marked as a prerelease, install the `0.9.2` package archive once using `npm install --global ./rodas-cli-0.9.2.tgz`. Later preview releases can then be discovered through the updater.
+The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.3.tgz`. Later preview releases can then be discovered through the updater.
 
 ## Start with Rodas Router
 
@@ -226,6 +231,15 @@ rodas --profile openai --key work
 Keys are stored **unencrypted** in `~/.rodas/credentials.json`, separate from the regular configuration. The file uses owner-only permissions on POSIX; on Windows it inherits the data directory's ACL. Keep this directory private and out of source control. The packaged npm archive never includes these files. If you prefer not to save keys, keep using environment variables.
 
 The preferred key is tried first. Before a response is accepted, HTTP 401, 403, or 429 can fall back to the next saved key for that **same provider**. The provider's environment key is an additional fallback if distinct. An accepted stream is never replayed with another key. `--key <name>` pins one saved key and disables key fallback. `RODAS_API_KEY` overrides saved keys for the selected launch profile unless `--key` is set; it is not automatically shared with other providers during combined model discovery.
+
+Use `/config` inside Rodas to inspect harness and provider settings. `/config set maxSteps` opens an arrow-key picker with presets and a custom limit. To set or reset the saved limit directly:
+
+~~~text
+/config set maxSteps 200
+/config set maxSteps default
+~~~
+
+The step limit is saved across providers and restarts and applies to the next task, including daemon tasks. Values range from 1 to 1000; `default` restores 30. `/config` shows the saved and effective limits. `--max-steps` temporarily overrides the saved value for that launch, even if you change the saved preference during it. Configuration changes require an idle prompt. The equivalent shell command is `rodas config set maxSteps 200`.
 
 Additional profile configuration:
 
@@ -340,7 +354,7 @@ Use /thinking to toggle thinking previews, or /thinking on, /thinking off, and /
 
 Thinking events are supported for Anthropic Messages, Responses, compatible Chat Completions providers that return reasoning_content or reasoning, and both native Gemini protocols. Responses requests with a configured reasoning effort request an automatic reasoning summary. Gemini Interactions requests automatic thought summaries, and generateContent requests thoughts when a native thinking configuration is set. A provider that exposes no readable thinking still gets the animated waiting indicator. Daemon reconnects restore the current activity and available thinking preview without starting another generation.
 
-Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.2 header and a composer at the bottom. Page Up / Page Down scroll conversation output; End returns to the latest output when scrolled. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
+Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.3 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. While browsing earlier output, the live response preview makes room for history. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
 
 Press **Shift+Tab** to switch between **Edit** and the visibly marked **Plan mode**, including while working. You can also use /task-mode plan or /task-mode edit. Plan mode enforces read-only file inspection: file writes, shell commands, MCP calls, and shell hooks are blocked even with full-access permissions. Switching modes affects the next tool boundary. The mode is saved with the conversation. In Edit mode the agent can still maintain a plan with update_plan without asking you to switch modes.
 
@@ -435,7 +449,7 @@ Use lowercase letters, numbers, and hyphens for names (up to 64 characters). The
 
 ## Persistent goals
 
-Use `/goal Build the feature and verify its tests` to start a saved objective. The model receives the goal on each step and can record progress, completion, or a blocker with the native `update_goal` tool. A normal final answer automatically continues an active goal, up to 10 continuations and the task's step limit (30 by default; override with `--max-steps`). Reaching either limit pauses the goal. Completion is reported by the model; the harness cannot independently prove that arbitrary objectives are satisfied.
+Use `/goal Build the feature and verify its tests` to start a saved objective. The model receives the goal on each step and can record progress, completion, or a blocker with the native `update_goal` tool. A normal final answer automatically continues an active goal, up to 10 continuations and the task's step limit (30 by default; save a different limit with `/config set maxSteps`, or override it with `--max-steps`). Reaching either limit pauses the goal. Completion is reported by the model; the harness cannot independently prove that arbitrary objectives are satisfied.
 
 `/goal` or `/goal status` shows the objective and progress. `/goal pause` stops automatic continuation after the current work; Esc cancels the running task and pauses the goal. `/goal resume` explicitly restarts a paused or blocked goal with a fresh continuation allowance. `/goal clear` removes it. Status, pause, resume, and clear work during an active task. A new objective starts at the idle prompt. Goals require tools to be enabled.
 
@@ -485,7 +499,7 @@ Resume requires the same workspace, profile, protocol, and model. The interactiv
 | `/keys [action]`, `/key [name]` | Manage API keys or open the key picker |
 | `/provider [name]` | Open the provider picker or select directly; aliases `/profile`, `/providers` |
 | `/permissions [mode]` | Open the permissions picker or select directly; alias `/mode` |
-| `/config [set <key> <value>]` | Inspect or update the selected provider's settings |
+| `/config [set <key> [value]]` | Inspect harness/provider settings; `set maxSteps` opens the saved step-limit picker |
 | `/reasoning [level]` | Pick model-specific effort, including `xhigh` or `max` where supported; `default` omits controls |
 | `/reasoning status`, `models`, `configure`, `reset` | Inspect capabilities, list known models, or customize the current model |
 | `/tools [on|off]` | Inspect or toggle workspace tools |
@@ -541,7 +555,7 @@ echo "Review the parser" | rodas exec --json
 
 In scripting mode (`rodas exec` or piped stdin), standard output contains model text and standard error contains status output. Interactive sessions keep the transcript and live UI on the same stream so wrappers cannot reorder answers and prompts; this is normally stderr, falling back to a visible stdout terminal if stderr alone is redirected. `--json` emits JSONL events on stdout: `turn.started`, `api.diagnostics`, `mcp.status`, `text.delta`, `tool.started`, `tool.completed`, `turn.completed`, and `turn.error`. Tool events contain tool arguments and results. Token totals represent API-reported session usage, not a billing estimate. Exit status is nonzero on failure; cancellation uses 130.
 
-The agent defaults to 30 inference steps per task. Reaching the limit saves progress; use `/continue` or `--resume` to continue. HTTP 408/429/500/502/503/504 failures and initial network failures retry twice before a stream is accepted. Retries respect `Retry-After`, capped at 30 seconds. Interrupted streams are reported rather than silently added to history or used to execute partial tool calls.
+The agent defaults to 30 inference steps per task to bound runaway loops and API costs. A step is one model request and its tool batch, rather than one token or one individual tool call. Use `/config set maxSteps` inside Rodas to choose and save a higher limit, `/config set maxSteps 200` to enter one directly, or `rodas --max-steps 200` for a temporary override; the accepted range is 1 to 1000. Reaching the limit saves progress; use `/continue` or `--resume` to continue. HTTP 408/429/500/502/503/504 failures and initial network failures retry twice before a stream is accepted. Retries respect `Retry-After`, capped at 30 seconds. Interrupted streams are reported rather than silently added to history or used to execute partial tool calls.
 
 ## Development and verification
 

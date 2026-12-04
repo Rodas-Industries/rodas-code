@@ -18,12 +18,21 @@ export function listenKeys(input, listener, { platform = process.platform, escap
   };
   decoder.on('keypress', dispatch);
   const sequence = raw => {
+    const mouse = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(raw);
+    const legacyMouse = /^\x1b\[M([\s\S]{3})$/.exec(raw);
+    if (mouse || legacyMouse) {
+      const button = mouse ? Number(mouse[1]) : legacyMouse[1].charCodeAt(0) - 32;
+      const column = mouse ? Number(mouse[2]) : legacyMouse[1].charCodeAt(1) - 32, row = mouse ? Number(mouse[3]) : legacyMouse[1].charCodeAt(2) - 32;
+      if (mouse?.[4] === 'm' || !Number.isInteger(button) || button < 0 || button > 255 || column < 1 || column > 65535 || row < 1 || row > 65535) return;
+      if ((button & 192) === 64 && (button & 3) < 2) dispatch(undefined, { sequence: raw, name: button & 1 ? 'wheeldown' : 'wheelup', shift: !!(button & 4), meta: !!(button & 8), ctrl: !!(button & 16), column, row });
+      return;
+    }
     let match = /^\x1b\[(\d+)(?:;(\d+)(?::(\d+))?)?u$/.exec(raw);
     if (!match) { const other = /^\x1b\[27;(\d+);(\d+)~$/.exec(raw); if (other) match = [raw, other[2], other[1]]; }
     if (match) {
       if (match[3] === '3') return;
       const point = Number(match[1]), modifiers = Number(match[2] || 1) - 1;
-      const names = { 8: 'backspace', 9: 'tab', 13: 'return', 27: 'escape', 127: 'backspace', 57350: 'left', 57351: 'right', 57352: 'up', 57353: 'down', 57358: 'home', 57359: 'end', 57349: 'delete' };
+      const names = { 8: 'backspace', 9: 'tab', 13: 'return', 27: 'escape', 127: 'backspace', 57350: 'left', 57351: 'right', 57352: 'up', 57353: 'down', 57354: 'pageup', 57355: 'pagedown', 57356: 'home', 57357: 'end', 57349: 'delete' };
       const text = point <= 0x10ffff ? String.fromCodePoint(point) : '';
       dispatch(names[point] ? undefined : text, { sequence: raw, name: names[point] || text.toLowerCase(), ctrl: !!(modifiers & 4), meta: !!(modifiers & 2), shift: !!(modifiers & 1) });
     } else decoder.write(raw);
@@ -33,7 +42,8 @@ export function listenKeys(input, listener, { platform = process.platform, escap
     while (pending) {
       if (pending[0] !== '\x1b') { const end = pending.indexOf('\x1b'); const size = end < 0 ? pending.length : end; decoder.write(pending.slice(0, size)); pending = pending.slice(size); continue; }
       let size = 0;
-      if (pending.length >= 2 && pending[1] === '[') { const final = /[\x40-\x7e]/.exec(pending.slice(2)); if (final) size = final.index + 3; }
+      if (pending.startsWith('\x1b[M')) { if (pending.length >= 6) size = 6; }
+      else if (pending.length >= 2 && pending[1] === '[') { const final = /[\x40-\x7e]/.exec(pending.slice(2)); if (final) size = final.index + 3; }
       else if (pending.length >= 2 && pending[1] === 'O') { if (pending.length >= 3) size = 3; }
       else if (pending.length >= 2) size = 1 + [...pending.slice(1)][0].length;
       if (!size) {

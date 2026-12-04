@@ -22,6 +22,13 @@ function terminal(t, { columns = 84, rows = 24 } = {}) {
 }
 const paint = () => new Promise(resolve => setImmediate(resolve));
 
+test('Tab completion followed by Enter opens the step-limit picker without choosing a value', async t => {
+  const term = terminal(t); term.ui.complete = commandCompletions;
+  const result = term.ui.prompt();
+  term.type('/config set maxS'); term.key('tab'); term.key('return');
+  assert.equal((await result).trim(), '/config set maxSteps');
+});
+
 test('elapsed durations use readable minute and hour boundaries', () => {
   for (const [milliseconds, expected] of [[0, '0s'], [-1000, '0s'], [NaN, '0s'], [Infinity, '0s'], [59999, '59s'], [60000, '1m 0s'], [94000, '1m 34s'], [438000, '7m 18s'], [3723000, '1h 2m 3s']]) {
     assert.equal(formatDuration(milliseconds), expected);
