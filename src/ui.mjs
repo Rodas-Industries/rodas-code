@@ -4,7 +4,7 @@ import { select, compose } from './input.mjs';
 import { TaskInput } from './task-input.mjs';
 import { TranscriptPanel, visibleHistory } from './transcript.mjs';
 import { changePreview } from './changes.mjs';
-import { THEMES, markdown, panel } from './presentation.mjs';
+import { THEMES, markdown, panel, formatDuration, workSummary } from './presentation.mjs';
 import { TerminalScreen } from './screen.mjs';
 
 export const clean = value => String(value).replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
@@ -66,6 +66,10 @@ export class UI {
       } else continue;
       this.line();
     }
+    if (session.run?.status === 'complete') {
+      const started = Date.parse(session.run.startedAt), finished = Date.parse(session.run.finishedAt);
+      if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) { this.info(workSummary(finished - started, finished)); this.line(); }
+    }
     if (history.length) this.info('Conversation restored · Ctrl+T for expanded tool output & file changes');
   }
   modelText(text) { if (this.taskInput) this.taskInput.modelText(text); else this.write(clean(text)); }
@@ -96,7 +100,7 @@ export class UI {
   }
   tool(name, detail) { this.toolStarted = Date.now(); if (this.taskInput) { this.taskInput.card(name, detail ? [clean(detail).slice(0, 160)] : []); return; } this.line(`  ${this.c('36', '◇')} ${this.c('1', clean(name))}${detail ? '  ' + this.muted(clean(detail).slice(0, 160)) : ''}`); }
   result(ok, detail) {
-    const elapsed = this.toolStarted ? ` · ${((Date.now() - this.toolStarted) / 1000).toFixed(1)}s` : '';
+    const elapsed = this.toolStarted ? ' · ' + formatDuration(Date.now() - this.toolStarted, { precise: true }) : '';
     if (this.taskInput) { const card = this.taskInput.cards.at(-1); if (card) { card.title += ` · ${ok ? '✓' : '×'}${elapsed}`; card.lines.push(clean(detail).slice(0, 160)); this.taskInput.controls?.schedule(); } this.toolStarted = null; return; }
     this.line(`  ${this.muted('└')} ${this.c(ok ? '32' : '31', ok ? '✓' : '×')} ${this.muted(clean(detail).slice(0, 160) + elapsed)}`); this.toolStarted = null;
   }
@@ -105,7 +109,7 @@ export class UI {
     if (!this.output.isTTY || this.spinner || this.screen?.active) return;
     let index = 0; const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
     const started = Date.now();
-    this.spinner = setInterval(() => this.output.write(`\r  ${this.c('36', frames[index++ % frames.length])} ${this.muted(label)} ${this.muted(Math.floor((Date.now() - started) / 1000) + 's · Esc stop')}\x1b[K`), 80);
+    this.spinner = setInterval(() => this.output.write(`\r  ${this.c('36', frames[index++ % frames.length])} ${this.muted(label)} ${this.muted(formatDuration(Date.now() - started) + ' · Esc stop')}\x1b[K`), 80);
     this.spinner.unref();
   }
   stopSpinner() { this.taskInput?.activity(''); if (this.spinner) { clearInterval(this.spinner); this.spinner = null; this.output.write('\r\x1b[K'); } }

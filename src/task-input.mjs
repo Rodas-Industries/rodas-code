@@ -2,7 +2,7 @@ import { compose } from './input.mjs';
 import { clean } from './ui.mjs';
 import { clip } from './terminal.mjs';
 import { wrapText } from './transcript.mjs';
-import { activityRows } from './presentation.mjs';
+import { activityRows, formatDuration } from './presentation.mjs';
 
 
 export class TaskInput {
@@ -14,6 +14,11 @@ export class TaskInput {
   responseLabel() {
     const session = this.ui.sessionSource?.() || {};
     return clean([session.model || 'Assistant', session.profile].filter(Boolean).join(' · ')).replace(/\s+/g, ' ');
+  }
+  elapsedLabel() {
+    const run = this.ui.sessionSource?.()?.run;
+    const started = run?.status === 'running' ? Date.parse(run.startedAt) : NaN;
+    return formatDuration(Date.now() - (Number.isFinite(started) ? Math.min(this.started, started) : this.started));
   }
   leadingLines({ available }) {
     if (!available) return [];
@@ -40,7 +45,7 @@ export class TaskInput {
     this.promise = compose(this.ui, {
       initial: this.draft, echo: false,
       complete: line => this.ui.runningComplete?.(line) || [],
-      status: () => `${this.label || 'Responding'} · ${Math.floor((Date.now() - this.started) / 1000)}s · ${this.ui.status?.() || ''}`,
+      status: () => `${this.label || 'Responding'} · ${this.elapsedLabel()} · ${this.ui.status?.() || ''}`,
       hint: 'Enter steer · Tab queue · Shift+Tab mode · Ctrl+T transcript · Esc stop · /exit detach',
       leadingLines: options => this.leadingLines(options),
       onSubmit: (text, timing) => this.onSubmit(text, timing),

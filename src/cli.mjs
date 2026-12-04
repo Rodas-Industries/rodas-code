@@ -21,7 +21,7 @@ import { choosePermission } from './permissions.mjs';
 import { managePlan, PLAN_TOOL, planPrompt } from './plan.mjs';
 import { subagentSummary, SUBAGENT_TOOLS, subagentPrompt } from './subagents.mjs';
 import { CheckpointStore } from './checkpoints.mjs';
-import { THEMES } from './presentation.mjs';
+import { THEMES, workSummary } from './presentation.mjs';
 import { SessionLeases } from './session-lock.mjs';
 import { QUESTION_TOOL } from './questions.mjs';
 import { taskMode, effectivePermission, validateTaskMode } from './task-mode.mjs';
@@ -511,8 +511,12 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       await Promise.allSettled([...liveJobs]);
       taskInput?.flushSummary?.(); taskInput?.close(); taskInput = undefined;
       runScheduled = !compactOnly;
-      emit({ type: 'turn.completed', sessionId: session.id, usage: session.usage, elapsedMs: Date.now() - started });
-      if (!flags.json) { ui.line(); ui.info(`${((Date.now() - started) / 1000).toFixed(1)}s · ${session.usage.input.toLocaleString()} input / ${session.usage.output.toLocaleString()} output tokens (session) · ${session.id.slice(0, 8)}`); ui.line(); }
+      const runStarted = !compactOnly ? Date.parse(session.run?.startedAt) : NaN;
+      const runFinished = !compactOnly ? Date.parse(session.run?.finishedAt) : NaN;
+      const finished = Number.isFinite(runFinished) ? runFinished : Date.now();
+      const elapsedMs = Math.max(0, finished - (Number.isFinite(runStarted) ? runStarted : started));
+      emit({ type: 'turn.completed', sessionId: session.id, usage: session.usage, elapsedMs });
+      if (!flags.json) { ui.line(); ui.info(`${session.usage.input.toLocaleString()} input / ${session.usage.output.toLocaleString()} output tokens (session) · ${session.id.slice(0, 8)}`); ui.info(workSummary(elapsedMs, finished)); ui.line(); }
     } catch (error) {
       runScheduled = false;
       ui.stopSpinner(); finishLine();

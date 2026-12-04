@@ -1,4 +1,16 @@
 import { clip, width } from './terminal.mjs';
+export function formatDuration(milliseconds, { precise = false } = {}) {
+  const elapsed = Number.isFinite(milliseconds) ? Math.max(0, milliseconds) : 0;
+  if (precise && elapsed < 60000) return (Math.floor(elapsed / 100) / 10).toFixed(1) + 's';
+  const seconds = Math.floor(elapsed / 1000), minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  if (hours) return hours + 'h ' + minutes % 60 + 'm ' + seconds % 60 + 's';
+  if (minutes) return minutes + 'm ' + seconds % 60 + 's';
+  return seconds + 's';
+}
+export function workSummary(elapsedMs, finishedAt = new Date()) {
+  const time = new Date(finishedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return 'Worked for ' + formatDuration(elapsedMs) + ' · ' + time;
+}
 export const THEMES = { aurora: { accent: '38;5;117', bright: '1;38;5;153', border: '38;5;60' }, slate: { accent: '38;5;153', bright: '1;38;5;195', border: '38;5;240' }, ember: { accent: '38;5;215', bright: '1;38;5;223', border: '38;5;95' }, plain: { accent: '', bright: '', border: '' } };
 export function markdown(text, ui) {
   let fenced = false;

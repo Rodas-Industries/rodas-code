@@ -7,7 +7,7 @@ import { commandCompletions, COMMANDS, canonicalCommand } from '../src/commands.
 import { MessageQueue } from '../src/queue.mjs';
 import { fileChange } from '../src/changes.mjs';
 import { wrapText } from '../src/transcript.mjs';
-import { THEMES, markdown, panel, activityRows } from '../src/presentation.mjs';
+import { THEMES, markdown, panel, activityRows, formatDuration, workSummary } from '../src/presentation.mjs';
 
 function terminal(t, { columns = 84, rows = 24 } = {}) {
   const input = new PassThrough(), output = new PassThrough();
@@ -21,6 +21,52 @@ function terminal(t, { columns = 84, rows = 24 } = {}) {
   return { ui, input, output, key, type, text: () => transcript };
 }
 const paint = () => new Promise(resolve => setImmediate(resolve));
+
+test('elapsed durations use readable minute and hour boundaries', () => {
+  for (const [milliseconds, expected] of [[0, '0s'], [-1000, '0s'], [NaN, '0s'], [Infinity, '0s'], [59999, '59s'], [60000, '1m 0s'], [94000, '1m 34s'], [438000, '7m 18s'], [3723000, '1h 2m 3s']]) {
+    assert.equal(formatDuration(milliseconds), expected);
+  }
+  assert.equal(formatDuration(1234, { precise: true }), '1.2s');
+  assert.equal(formatDuration(59999, { precise: true }), '59.9s');
+  assert.equal(formatDuration(94000, { precise: true }), '1m 34s');
+  const finished = new Date('2026-12-04T17:21:00Z');
+  const localTime = finished.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  assert.equal(workSummary(438000, finished), 'Worked for 7m 18s · ' + localTime);
+});
+
+test('live work timer formats minutes and retains elapsed time after reconnecting', async t => {
+  const term = terminal(t), session = { history: [] }; term.ui.setTranscript(() => session);
+  const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
+  t.after(() => task.close());
+  const now = Date.now(); t.mock.method(Date, 'now', () => now);
+  task.started = now - 94000; task.controls.schedule(); await paint();
+  assert.equal(task.elapsedLabel(), '1m 34s');
+  assert.match(clean(term.text()), /Working · 1m 34s/);
+  task.started = now; session.run = { status: 'running', startedAt: new Date(now - 438000).toISOString() };
+  assert.equal(task.elapsedLabel(), '7m 18s');
+  session.run.startedAt = 'invalid'; assert.equal(task.elapsedLabel(), '0s');
+  session.run = { status: 'complete', startedAt: new Date(now - 438000).toISOString() };
+  assert.equal(task.elapsedLabel(), '0s');
+  task.close();
+});
+
+test('resume restores the completed work footer from saved run timestamps', t => {
+  const term = terminal(t), startedAt = '2026-12-04T17:13:42Z', finishedAt = '2026-12-04T17:21:00Z';
+  term.ui.restoreConversation({ history: [{ role: 'assistant', text: 'Finished answer' }], run: { status: 'complete', startedAt, finishedAt } });
+  const text = clean(term.text()), footer = workSummary(438000, finishedAt);
+  assert.ok(text.includes(footer)); assert.ok(text.indexOf('Finished answer') < text.indexOf(footer));
+  assert.equal(text.split(footer).length - 1, 1);
+});
+
+for (const run of [
+  { status: 'cancelled' }, { status: 'error' }, { status: 'running' },
+  { status: 'complete', startedAt: 'invalid' },
+  { status: 'complete', finishedAt: '2026-12-04T17:00:00Z' },
+]) test('resume does not invent a completion footer for ' + JSON.stringify(run), t => {
+  const term = terminal(t);
+  term.ui.restoreConversation({ history: [], run: { startedAt: '2026-12-04T17:13:42Z', finishedAt: '2026-12-04T17:21:00Z', ...run } });
+  assert.ok(!clean(term.text()).includes('Worked for'));
+});
 test('themes preserve Markdown literally and welcome panels fit terminal widths', async t => {
   const term = terminal(t); term.ui.color = true;
   const source = '# Heading\n**bold** and inline code\n- item\n~~~js\nconst value = 1;\n~~~\n' + 'Long final paragraph '.repeat(100);

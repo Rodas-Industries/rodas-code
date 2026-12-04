@@ -215,9 +215,12 @@ test('interactive final answers and resume preserve the complete provider text i
   const ui = new UI({ input, output, color: false }); let prompts = ['Explain', '/exit']; ui.prompt = async () => prompts.shift() ?? null;
   await main(['--cwd', cwd, '--no-tools'], { ui });
   assert.ok(clean(ui.screen.text).includes(response)); assert.ok(clean(printed).includes('To reconnect, run:')); assert.equal(requests, 1); assert.equal(input.isRaw, false);
+  const footer = clean(ui.screen.text).split('\n').filter(line => line.includes('Worked for'));
+  assert.equal(footer.length, 1); assert.match(footer[0], /Worked for [0-9]+s · .+/);
   const sessionId = (await listSessions())[0].id; printed = ''; prompts = ['/exit'];
   await main(['--cwd', cwd, '--resume', sessionId, '--no-tools'], { ui });
   assert.ok(clean(ui.screen.text).includes(response)); assert.ok(clean(ui.screen.text).includes('Explain')); assert.equal(requests, 1);
+  assert.deepEqual(clean(ui.screen.text).split('\n').filter(line => line.includes('Worked for')), footer);
   assert.equal(input.listenerCount('data'), 0); assert.equal(output.listenerCount('resize'), 0);
 });
 test('launch and picker resume redraw the selected conversation before accepting input', async t => {
