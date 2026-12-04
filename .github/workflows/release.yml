@@ -1,0 +1,32 @@
+name: Release package
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - run: npm ci --registry=https://registry.npmjs.org
+      - name: Validate release version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node --input-type=module -e 'import {VERSION} from "./src/config.mjs"; import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(p.name!=="rodas-cli" || p.version!==VERSION || process.env.RELEASE_TAG!=="v"+VERSION) throw new Error("Release tag must match package and CLI version");'
+      - run: npm pack
+      - name: Upload verified package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum rodas-cli-*.tgz > SHA256SUMS
+          gh release upload "$RELEASE_TAG" rodas-cli-*.tgz SHA256SUMS

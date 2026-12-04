@@ -1,0 +1,97 @@
+export const MODES = [
+  { value: 'ask', label: 'Ask before changes', description: 'Approve file edits and shell commands' },
+  { value: 'read-only', label: 'Read only', description: 'Inspect files; no edits or shell commands' },
+  { value: 'auto-edit', label: 'Allow file edits', description: 'Edit workspace files; ask before shell commands' },
+  { value: 'full-access', label: 'Full access', description: 'Unsandboxed shell and file edits without approval' },
+];
+export const COMMANDS = [
+  { name: '/model', args: '[provider/model]', description: 'Search and switch models across providers', group: 'Configure', aliases: [] },
+  { name: '/provider', args: '[name]', description: 'Choose a saved provider', group: 'Configure', aliases: ['/profile', '/providers'] },
+  { name: '/permissions', args: '[mode]', description: 'Choose when Rodas asks for approval', group: 'Configure', aliases: ['/mode'] },
+  { name: '/task-mode', args: '[plan|edit]', description: 'Switch Plan / Edit mode (Shift+Tab)', group: 'Configure', aliases: [] },
+  { name: '/key', args: '[name]', description: 'Choose a saved API key for this provider', group: 'Configure', aliases: [] },
+  { name: '/keys', args: '[list|add|use|remove]', description: 'Manage this provider’s API keys', group: 'Configure', aliases: [] },
+  { name: '/setup', args: '', description: 'Add a provider, endpoint, model, or API key', group: 'Configure', aliases: [] },
+  { name: '/hooks', args: '[list|add|enable|disable|remove]', description: 'Configure task and tool lifecycle shell hooks', group: 'Configure', aliases: [] },
+  { name: '/subagents', args: '[allow [read-only|auto-edit]|deny|show <id>|cancel <id>]', description: 'Authorize delegation and inspect background agents', group: 'Configure', aliases: ['/agents'] },
+  { name: '/skills', args: '[list|show|use|off|add] [name/path]', description: 'Browse, activate, or import SKILL.md workflows', group: 'Configure', aliases: [] },
+  { name: '/config', args: '[set <key> <value>]', description: 'Inspect or update this provider’s settings', group: 'Configure', aliases: [] },
+  { name: '/reasoning', args: '[off|low|medium|high]', description: 'Set reasoning effort for supported models', group: 'Configure', aliases: [] },
+  { name: '/tools', args: '[on|off]', description: 'Toggle workspace tools for this session', group: 'Configure', aliases: [] },
+  { name: '/mcp', args: '[add|list|test|auth|env|enable|disable|remove]', description: 'Set up MCP servers and inspect their tools', group: 'Configure', aliases: [] },
+  { name: '/new', args: '', description: 'Start fresh and keep the previous session saved', group: 'Session', aliases: [] },
+  { name: '/compact', args: '', description: 'Summarize older context and retain recent tool calls', group: 'Session', aliases: [] },
+  { name: '/queue', args: '[send|clear|remove <number>]', description: 'Inspect or manage queued follow-up messages', group: 'Conversation', aliases: [] },
+  { name: '/resume', args: '[id|latest]', description: 'Browse and resume a saved conversation', group: 'Session', aliases: [] },
+  { name: '/sessions', args: '', description: 'Browse conversations in this workspace', group: 'Session', aliases: [] },
+  { name: '/rename', args: '<title>', description: 'Give this session a memorable name', group: 'Session', aliases: [] },
+  { name: '/fork', args: '[title]', description: 'Branch this conversation into a new session', group: 'Session', aliases: [] },
+  { name: '/save', args: '', description: 'Save the current conversation', group: 'Session', aliases: [] },
+  { name: '/export', args: '[path.md]', description: 'Choose an export folder and filename for this conversation', group: 'Session', aliases: [] },
+  { name: '/history', args: '', description: 'Show recent conversation turns', group: 'Inspect', aliases: [] },
+  { name: '/plan', args: '[show|clear|step; step]', description: 'Inspect or edit the saved task plan', group: 'Inspect', aliases: [] },
+  { name: '/checkpoints', args: '', description: 'List automatic file checkpoints', group: 'Inspect', aliases: [] },
+  { name: '/undo', args: '[checkpoint-id]', description: 'Restore a built-in edit while protecting newer changes', group: 'Session', aliases: [] },
+  { name: '/status', args: '', description: 'Show provider, model, workspace, and session', group: 'Inspect', aliases: [] },
+  { name: '/usage', args: '', description: 'Show session token usage', group: 'Inspect', aliases: [] },
+  { name: '/context', args: '', description: 'Show context size and instruction files', group: 'Inspect', aliases: [] },
+  { name: '/diff', args: '', description: 'Show tracked changes in this Git workspace', group: 'Inspect', aliases: [] },
+  { name: '/doctor', args: '', description: 'Check endpoint connectivity and model access', group: 'Inspect', aliases: [] },
+  { name: '/update', args: '[check|on|off|status]', description: 'Manage automatic GitHub updates', group: 'Configure', aliases: [] },
+  { name: '/models', args: '[manage [provider]]', description: 'List models or choose which models each provider shows', group: 'Inspect', aliases: [] },
+  { name: '/retry', args: '', description: 'Continue from saved context after an error', group: 'Conversation', aliases: [] },
+  { name: '/continue', args: '', description: 'Let the agent continue its current task', group: 'Conversation', aliases: [] },
+  { name: '/goal', args: '[objective|status|pause|resume|clear]', description: 'Run a persistent goal with bounded automatic continuation', group: 'Conversation', aliases: [] },
+  { name: '/help', args: '', description: 'Browse available commands and keyboard shortcuts', group: 'Interface', aliases: [] },
+  { name: '/clear', args: '', description: 'Clear the terminal display', group: 'Interface', aliases: [] },
+  { name: '/theme', args: '[aurora|slate|ember|plain]', description: 'Choose and save terminal appearance', group: 'Interface', aliases: [] },
+  { name: '/transcript', args: '', description: 'Toggle the full transcript (Ctrl+T)', group: 'Interface', aliases: [] },
+  { name: '/stop', args: '', description: 'Stop the running task (Esc)', group: 'Interface', aliases: [] },
+  { name: '/exit', args: '', description: 'Save and disconnect; daemon tasks keep running', group: 'Interface', aliases: ['/quit'] },
+];
+export const canonicalCommand = name => COMMANDS.find(command => command.name === name || command.aliases.includes(name))?.name || name;
+export const RUNNING_COMMANDS = new Set(['/status', '/usage', '/context', '/queue', '/help', '/skills', '/transcript', '/stop', '/exit', '/goal', '/hooks', '/permissions', '/subagents', '/plan', '/checkpoints', '/task-mode']);
+export function commandCompletions(line, { providers = [], models = [], keys = [], sessions = [], mcpServers = [], skills = [], running = false } = {}) {
+  if (!line.startsWith('/') || line.includes('\n')) return [];
+  const split = line.indexOf(' ');
+  if (split < 0) {
+    const query = line.toLowerCase();
+    return COMMANDS.filter(command => (!running || RUNNING_COMMANDS.has(command.name)) && (command.name.startsWith(query) || command.aliases.some(alias => alias.startsWith(query))))
+      .map(command => ({ value: command.name, label: command.name, description: command.description }));
+  }
+  const original = line.slice(0, split), name = canonicalCommand(original), query = line.slice(split + 1);
+  if (running && !RUNNING_COMMANDS.has(name)) return [];
+  let values = [];
+  if (name === '/update') values = ['check', 'on', 'off', 'status'].map(value => ({ value }));
+  if (name === '/models') values = [{ value: 'manage', description: 'Choose visible models for a provider' }, ...providers.map(provider => ({ value: 'manage ' + (provider.value || provider) }))];
+  if (name === '/task-mode') values = ['plan', 'edit'].map(value => ({ value }));
+  if (name === '/theme') values = ['aurora', 'slate', 'ember', 'plain'].map(value => ({ value }));
+  if (name === '/subagents') values = ['allow', 'allow read-only', 'allow auto-edit', 'deny', 'show', 'cancel'].map(value => ({ value }));
+  if (name === '/plan') values = (running ? ['show'] : ['show', 'clear']).map(value => ({ value }));
+  if (name === '/goal') values = ['status', 'pause', 'resume', 'clear'].map(value => ({ value }));
+  if (name === '/hooks') values = (running ? ['list'] : ['list', 'add', 'enable', 'disable', 'remove']).map(value => ({ value }));
+  if (name === '/model') values = models.map(model => ({ value: `${model.provider}/${model.id}`, label: model.id, description: model.provider }));
+  if (name === '/provider') values = providers.map(provider => typeof provider === 'string' ? { value: provider } : provider);
+  if (name === '/permissions') values = MODES.map(mode => ({ value: mode.value, description: mode.description }));
+  if (name === '/key') values = keys.map(value => ({ value }));
+  if (name === '/resume') values = [{ value: 'latest', description: 'Most recent compatible session' }, ...sessions.map(session => ({ value: session.id.slice(0, 8), description: session.title }))];
+  if (name === '/reasoning') values = ['off', 'low', 'medium', 'high'].map(value => ({ value }));
+  if (name === '/tools') values = ['on', 'off'].map(value => ({ value }));
+  if (name === '/queue') values = ['send', 'clear', 'remove'].map(value => ({ value }));
+  if (name === '/skills') values = (running ? ['list', 'show'] : ['list', 'show', 'use', 'off', 'add']).map(value => ({ value }));
+  if (name === '/skills' && /^(show|use|off) /.test(query)) values = skills.map(item => ({ value: `${query.split(' ')[0]} ${item.name}`, description: item.description }));
+  if (name === '/mcp') values = ['add', 'list', 'test', 'auth', 'env', 'enable', 'disable', 'remove'].map(value => ({ value }));
+  if (name === '/mcp' && /^(test|auth|env|enable|disable|remove) /.test(query)) {
+    const action = query.split(' ')[0]; values = mcpServers.map(server => ({ value: `${action} ${server}` }));
+  }
+  if (name === '/keys') values = ['list', 'add', 'use', 'remove'].map(value => ({ value }));
+  if (name === '/keys' && /^(use|remove) /.test(query)) {
+    const action = query.split(' ')[0]; values = keys.map(key => ({ value: `${action} ${key}` }));
+  }
+  if (name === '/config') {
+    values = ['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude'].map(key => ({ value: `set ${key} ` }));
+  }
+  const needle = query.trim().toLowerCase();
+  return values.filter(item => `${item.value} ${item.label || ''} ${item.description || ''}`.toLowerCase().includes(needle))
+    .map(item => ({ ...item, value: `${original} ${item.value}`, label: item.label || item.value }));
+}

@@ -1,0 +1,7 @@
+node_modules/
+.rodas/
+.env
+*.log
+coverage/
+*.tgz
+.artifacts/

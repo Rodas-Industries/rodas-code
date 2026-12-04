@@ -1,0 +1,400 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, writeFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { PassThrough } from 'node:stream';
+import { UI, clean } from '../src/ui.mjs';
+import { main } from '../src/cli.mjs';
+import { defaults, saveConfig, saveCredentials, loadConfig, upsertKey, PRESETS } from '../src/config.mjs';
+import { newSession, saveSession, loadSession, listSessions, sessionMarkdown, exportSession } from '../src/session.mjs';
+import { workspaceDiff } from '../src/workspace.mjs';
+import { workspace, server, answer } from './helpers.mjs';
+import { manageDaemon, findActiveTask } from '../src/daemon-client.mjs';
+
+async function environment(t) {
+  const cwd = await workspace(t), home = await workspace(t);
+  const names = ['RODAS_HOME', 'RODAS_MODEL', 'RODAS_BASE_URL', 'RODAS_API_KEY'];
+  const previous = names.map(name => [name, process.env[name]]);
+  names.forEach(name => delete process.env[name]); process.env.RODAS_HOME = home;
+  const descriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+  t.after(() => { previous.forEach(([name, value]) => { if (value === undefined) delete process.env[name]; else process.env[name] = value; }); if (descriptor) Object.defineProperty(process.stdin, 'isTTY', descriptor); else delete process.stdin.isTTY; });
+  const config = defaults(); config.activeProfile = 'alpha';
+  config.profiles = {
+    alpha: { protocol: 'responses', baseUrl: 'https://alpha.invalid/v1', model: 'shared', authMode: 'none' },
+    beta: { protocol: 'messages', baseUrl: 'https://beta.invalid/v1', model: 'other', authMode: 'none' },
+  };
+  await saveConfig(config);
+  return { cwd, home, config };
+}
+function script(prompts, choices = [], answers = []) {
+  const logs = [], selections = [];
+  return { logs, selections, c: (_, text) => text, muted: text => text, info: text => logs.push(text), line: (text = '') => logs.push(text), error: text => logs.push('ERROR ' + text), banner() {}, startSpinner() {}, stopSpinner() {}, watchCancel: () => () => {},
+    prompt: async () => prompts.shift() ?? null,
+    question: async () => answers.shift() ?? null,
+    approve: async () => true,
+    async select(title, items, options) { selections.push({ title, items, options }); assert.ok(choices.length, 'Unexpected menu: ' + title); const value = choices.shift(); assert.ok(value === null || items.some(item => item.value === value), 'Invalid selection: ' + value); return value; },
+  };
+}
+test('startup update consent uses the real CLI path once and slash controls persist without model requests', async t => {
+  const { cwd, home } = await environment(t);
+  const previousFetch = globalThis.fetch; let updateChecks = 0;
+  globalThis.fetch = async url => { assert.equal(String(url), 'https://api.github.com/repos/Rodas-Industries/rodas-cli/releases/latest'); updateChecks++; return new Response('', { status: 404 }); };
+  t.after(() => { globalThis.fetch = previousFetch; });
+  const first = script(['/update status', '/update on', '/update off', '/exit'], ['no']);
+  await main(['--cwd', cwd], { ui: first, updates: true });
+  assert.equal(first.selections.length, 1);
+  assert.match(first.selections[0].title, /automatic updates/);
+  assert.equal(first.selections[0].options.initial, 'no');
+  assert.ok(first.logs.some(line => line.includes('updates: disabled')));
+  assert.equal(JSON.parse(await readFile(join(home, 'updates.json'))).enabled, false);
+  const second = script(['/exit']);
+  await main(['--cwd', cwd], { ui: second, updates: true });
+  assert.equal(second.selections.length, 0);
+  assert.equal(updateChecks, 2);
+});
+test('live /exit detaches and launch resume restores the running conversation without another request', async t => {
+  const { cwd, config } = await environment(t); let response, submit, requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => { requests++; response = res; assert.equal(submit('/exit', 'steer'), true); }); await saveConfig(config);
+  const ui = script(['Continue in background']); ui.startTaskInput = options => { submit = options.onSubmit; return ui.taskInput = { resume() {}, pause() {}, close() { ui.taskInput = undefined; } }; };
+  try {
+    const result = await main(['--cwd', cwd], { ui, backgroundTasks: true });
+    assert.equal(result.detached, true); assert.ok(ui.logs.some(line => line.includes('task continues in the daemon')));
+    assert.ok(ui.logs.some(line => line.includes('rodas --resume ' + result.sessionId)));
+    const active = await findActiveTask(result.sessionId, cwd); assert.equal(active.status, 'running');
+    const resumed = script(['/exit']); const restored = []; resumed.restoreConversation = session => restored.push(structuredClone(session));
+    setTimeout(() => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(answer('responses', { text: 'Completed in daemon' }))); }, 100);
+    const finished = await main(['--cwd', cwd, '--resume', result.sessionId], { ui: resumed, backgroundTasks: true });
+    assert.equal(finished.detached, false); assert.equal(requests, 1); assert.equal(restored[0].history[0].text, 'Continue in background');
+    const saved = await loadSession(result.sessionId, { ...config.profiles.alpha, name: 'alpha' }, cwd); assert.equal(saved.history.at(-1).text, 'Completed in daemon');
+    assert.ok(![...ui.logs, ...resumed.logs].some(line => line.startsWith('ERROR')), [...ui.logs, ...resumed.logs].join('\n'));
+  } finally { await manageDaemon('stop'); }
+});
+
+test('new configurations use the hosted Rodas Router endpoint', () => {
+  assert.equal(PRESETS.rodas.baseUrl, 'https://rodasrouter.xyz/v1');
+  assert.equal(defaults().profiles.rodas.baseUrl, 'https://rodasrouter.xyz/v1');
+});
+test('instant /exit saves an empty resumable conversation and prints its reconnect command', async t => {
+  const { cwd, config } = await environment(t), ui = script(['/exit']); let clears = 0; ui.clearScreen = () => clears++;
+  const result = await main(['--cwd', cwd], { ui });
+  assert.equal(result.detached, false); assert.ok(clears >= 2);
+  assert.ok(ui.logs.some(line => line.includes('rodas --resume ' + result.sessionId)));
+  assert.ok(!ui.logs.some(line => line.includes('continues')));
+  const saved = await loadSession(result.sessionId, { ...config.profiles.alpha, name: 'alpha' }, cwd); assert.deepEqual(saved.history, []);
+});
+for (const scenario of ['accept', 'reject', 'downgrade']) test('live /permissions ' + scenario + ' controls the next write without queuing a command', async t => {
+  const { cwd, config } = await environment(t); let submit, requests = 0, approvals = 0; const payloads = [];
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    payloads.push(body);
+    if (++requests === 1) {
+      assert.equal(submit('/permissions ' + (scenario === 'downgrade' ? 'read-only' : 'full-access'), 'steer'), true);
+      assert.equal(submit('/plan', 'steer'), true);
+      assert.equal(submit('/subagents', 'steer'), true);
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer('responses', requests === 1 ? { tool: { name: 'write_file', arguments: { path: 'live.txt', content: 'approved edit' } } } : { text: 'Finished.' })));
+  }); await saveConfig(config);
+  const ui = script(['Make an edit', '/exit']); ui.tool = () => {}; ui.result = () => {};
+  ui.approve = async kind => { approvals++; assert.equal(kind, 'full-access'); return scenario === 'accept'; };
+  ui.startTaskInput = options => { submit = options.onSubmit; return ui.taskInput = { resume() {}, pause() {}, close() { ui.taskInput = undefined; } }; };
+  await main(['--cwd', cwd, '--permission', scenario === 'downgrade' ? 'full-access' : 'read-only'], { ui });
+  assert.equal(approvals, scenario === 'downgrade' ? 0 : 1);
+  const saved = await loadSession((await listSessions())[0].id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.equal(saved.permission, scenario === 'accept' ? 'full-access' : 'read-only');
+  assert.equal(saved.pendingMessages?.length || 0, 0);
+  assert.deepEqual(saved.history.filter(turn => turn.role === 'user').map(turn => turn.text), ['Make an edit']);
+  assert.equal(saved.history.find(turn => turn.role === 'tool').isError || false, scenario !== 'accept');
+  if (scenario === 'accept') assert.equal(await readFile(join(cwd, 'live.txt'), 'utf8'), 'approved edit');
+  else await assert.rejects(readFile(join(cwd, 'live.txt')), { code: 'ENOENT' });
+  assert.ok(!JSON.stringify(payloads).includes('/permissions'));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('subagent opt-in, plans, themes and completions persist through the CLI', async t => {
+  const { cwd, config } = await environment(t);
+  const ui = script(['/subagents allow', '/plan Inspect; Verify', '/theme ember', '/subagents', '/exit']);
+  await main(['--cwd', cwd], { ui });
+  const saved = await loadSession((await listSessions())[0].id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.equal(saved.subagentPermission, 'read-only'); assert.equal(saved.plan.length, 2);
+  assert.equal((await loadConfig()).uiTheme, 'ember');
+  assert.ok(ui.runningComplete('/perm').some(item => item.value === '/permissions'));
+  assert.ok(ui.runningComplete('/sub').some(item => item.value === '/subagents'));
+  const resumed = script(['/subagents deny', '/exit']);
+  await main(['--cwd', cwd, '--resume', saved.id], { ui: resumed });
+  assert.equal((await loadSession(saved.id, { ...config.profiles.alpha, name: 'alpha' }, cwd)).subagentPermission, 'disabled');
+  assert.ok(![...ui.logs, ...resumed.logs].some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('goal and hook commands persist, resume, and run through the interactive CLI', async t => {
+  const { cwd, config } = await environment(t); let requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res, payload) => {
+    requests++; res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer('responses', requests === 1 ? { tool: { name: 'update_goal', arguments: { status: 'complete', progress: 'Verified fixture work.' } } } : { text: 'Goal finished.' })));
+  }); await saveConfig(config);
+  const ui = script(['/hooks add task.end node -e "console.log(\'hook  done\')"', '/hooks list', '/permissions full-access', '/goal Verify fixture work', '/goal status', '/exit']);
+  ui.tool = () => {}; ui.result = () => {};
+  await main(['--cwd', cwd], { ui });
+  assert.equal(requests, 2); assert.ok(ui.logs.some(line => line.includes('hook  done'))); assert.ok(ui.logs.some(line => line.includes('complete · Verify fixture work')));
+  const saved = (await listSessions())[0]; const resumed = script(['/goal status', '/hooks disable 1', '/hooks remove 1', '/exit']);
+  await main(['--cwd', cwd, '--resume', saved.id], { ui: resumed });
+  assert.ok(resumed.logs.some(line => line.includes('Verified fixture work.')));
+  assert.ok(![...ui.logs, ...resumed.logs].some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('permission changes save immediately and each resumed conversation restores its own mode', async t => {
+  const { cwd, config } = await environment(t); let firstId;
+  const firstUI = script(['/permissions full-access', '/exit']);
+
+  let step = 0; firstUI.prompt = async () => {
+    if (step++ === 0) return '/permissions full-access';
+    firstId = (await listSessions())[0].id;
+    assert.equal((await loadSession(firstId, { ...config.profiles.alpha, name: 'alpha' }, cwd)).permission, 'full-access');
+    return '/exit';
+  };
+  await main(['--cwd', cwd], { ui: firstUI });
+  const legacy = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd); legacy.title = 'Old conversation'; await saveSession(legacy);
+  const ui = script(['/status', '/resume ' + legacy.id, '/status', '/resume ' + firstId, '/status', '/exit']);
+  await main(['--cwd', cwd, '--resume', firstId], { ui });
+  const statuses = ui.logs.filter(line => line.startsWith(cwd + ' · '));
+  assert.match(statuses[0], /full-access/); assert.match(statuses[1], /ask/); assert.match(statuses[2], /full-access/);
+  assert.equal((await loadSession(legacy.id, { ...config.profiles.alpha, name: 'alpha' }, cwd)).permission, 'ask');
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+
+test('explicit permission overrides are saved; forks, new context and model switches retain the selected mode', async t => {
+  const { cwd, config } = await environment(t);
+  const session = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd); session.permission = 'full-access'; session.title = 'Original'; await saveSession(session);
+  const ui = script(['/status', '/fork Permission branch', '/model alpha/new-model', '/status', '/new', '/rename Fresh', '/status', '/exit']);
+  await main(['--cwd', cwd, '--resume', session.id, '--permission', 'read-only'], { ui });
+  assert.ok(ui.logs.filter(line => line.startsWith(cwd + ' · ')).every(line => line.includes('read-only')));
+  const sessions = await listSessions(); assert.equal(sessions.length, 3);
+  for (const saved of sessions) {
+    const restored = await loadSession(saved.id, { name: saved.profile, model: saved.model, protocol: saved.protocol }, cwd);
+    assert.equal(restored.permission, 'read-only');
+  }
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+
+test('resumed permissions actually control file writes', async t => {
+  const { cwd, config } = await environment(t); let request = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer('responses', ++request % 2 ? { tool: { name: 'write_file', arguments: { path: 'remembered.txt', content: 'saved permission works' } } } : { text: 'Done' })));
+  }); await saveConfig(config);
+  const session = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd); session.permission = 'auto-edit'; session.title = 'Edit'; await saveSession(session);
+  const ui = script(['Write the file', '/exit']); ui.tool = () => {}; ui.result = () => {};
+  await main(['--cwd', cwd, '--resume', session.id], { ui });
+  assert.equal(await readFile(join(cwd, 'remembered.txt'), 'utf8'), 'saved permission works');
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('interactive final answers and resume preserve the complete provider text in the main display', async t => {
+  const { cwd, config } = await environment(t);
+  const response = 'Final answer\n' + 'long-line-'.repeat(100) + '\n' + Array.from({ length: 80 }, (_, i) => 'Paragraph ' + i).join('\n');
+  let requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => {
+    requests++; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: response })));
+  }); await saveConfig(config);
+  const input = new PassThrough(), output = new PassThrough(); input.isTTY = true; input.isRaw = false; input.setRawMode = raw => { input.isRaw = raw; }; input.pause();
+  output.isTTY = true; output.columns = 24; output.rows = 8;
+  let printed = ''; output.on('data', data => { printed += data; });
+  const ui = new UI({ input, output, color: false }); let prompts = ['Explain', '/exit']; ui.prompt = async () => prompts.shift() ?? null;
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.ok(clean(ui.screen.text).includes(response)); assert.ok(clean(printed).includes('To reconnect, run:')); assert.equal(requests, 1); assert.equal(input.isRaw, false);
+  const sessionId = (await listSessions())[0].id; printed = ''; prompts = ['/exit'];
+  await main(['--cwd', cwd, '--resume', sessionId, '--no-tools'], { ui });
+  assert.ok(clean(ui.screen.text).includes(response)); assert.ok(clean(ui.screen.text).includes('Explain')); assert.equal(requests, 1);
+  assert.equal(input.listenerCount('data'), 0); assert.equal(output.listenerCount('resize'), 0);
+});
+test('launch and picker resume redraw the selected conversation before accepting input', async t => {
+  const { cwd, config } = await environment(t);
+  const first = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);
+  first.compactions = [{ history: [{ role: 'user', text: 'Archived first task' }] }];
+  first.history = [{ role: 'assistant', text: 'First response' }]; await saveSession(first);
+  const second = newSession({ ...config.profiles.beta, name: 'beta' }, cwd);
+  second.history = [{ role: 'user', text: 'Second task' }, { role: 'assistant', text: 'Second response' }]; await saveSession(second);
+  const ui = script(['/resume', '/exit'], [second.id]), restored = [];
+  ui.restoreConversation = session => restored.push(structuredClone(session));
+  await main(['--cwd', cwd, '--resume', first.id], { ui });
+  assert.deepEqual(restored.map(session => session.id), [first.id, second.id]);
+  assert.deepEqual(restored[0].compactions, first.compactions); assert.deepEqual(restored[1].history, second.history);
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+  const saved = await loadSession(second.id, { ...config.profiles.beta, name: 'beta' }, cwd);
+  assert.deepEqual(saved.history, second.history);
+});
+test('model and provider switches retain conversation, tool pairs, and session identity across protocols', async t => {
+  const { cwd, config } = await environment(t);
+  const session = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);
+  session.history = [
+    { role: 'user', text: 'Keep my original task and constraints.' },
+    { role: 'assistant', text: 'Inspecting file.txt', native: [{ type: 'function_call', call_id: 'call_preserved', name: 'read_file', arguments: '{"path":"file.txt"}' }] },
+    { role: 'tool', callId: 'call_preserved', name: 'read_file', text: 'Saved file contents' },
+  ];
+  session.usage.input = 500; await saveSession(session);
+  const ui = script(['/model alpha/new-model', '/provider beta', '/status', '/exit']);
+  await main(['--cwd', cwd, '--resume', session.id], { ui });
+  const saved = await loadSession(session.id, { ...config.profiles.beta, name: 'beta' }, cwd);
+  assert.equal(saved.id, session.id); assert.equal(saved.history.length, 3); assert.equal(saved.usage.input, 500);
+  assert.equal(saved.history[0].text, session.history[0].text);
+  assert.equal(saved.history[1].native.find(block => block.type === 'tool_use').id, 'call_preserved');
+  assert.deepEqual(saved.history[2], session.history[2]);
+  assert.ok(ui.logs.some(line => line.includes('Conversation retained')));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+  assert.equal((await listSessions()).length, 1);
+});
+test('manual /compact displays the context meter and persists a resumable summary without continuing the task', async t => {
+  const { cwd, config } = await environment(t); let requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    requests++; assert.match(body.instructions, /Summarize conversation data/);
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Original task preserved. Continue with verification.' })));
+  });
+  await saveConfig(config);
+  const session = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);
+  session.history = [{ role: 'user', text: 'Original task. '.repeat(400) }, { role: 'assistant', text: 'Progress made. '.repeat(100), native: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Progress made. '.repeat(100) }] }] }, { role: 'user', text: 'Please verify.' }];
+  await saveSession(session);
+  const ui = script(['/config set contextWindow 32000', '/compact', '/context', '/exit']);
+  await main(['--cwd', cwd, '--resume', session.id, '--no-tools'], { ui });
+  const saved = await loadSession(session.id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.equal(requests, 1); assert.equal(saved.compactions.length, 1);
+  assert.match(ui.status(), /context left/);
+  assert.ok(ui.logs.some(line => line.includes('Context compacted:')));
+  assert.ok(ui.logs.some(line => line.includes('32,000 token window')));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('Tab follow-ups run in FIFO order and slash commands never enter the message queue', async t => {
+  const { cwd, config } = await environment(t); let submit, requests = 0; const payloads = [];
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    payloads.push(body);
+    if (++requests === 1) { submit('Second task', 'after'); submit('Third task', 'after'); assert.equal(submit('/new', 'after'), false); }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Task complete ' + requests })));
+  });
+  await saveConfig(config);
+  const ui = script(['First task', '/exit']);
+  ui.startTaskInput = options => { submit = options.onSubmit; return { resume() {}, pause() {}, close() {} }; };
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.equal(requests, 3);
+  assert.equal(payloads[1].input.at(-1).content, 'Second task'); assert.equal(payloads[2].input.at(-1).content, 'Third task');
+  const sessions = await listSessions(); assert.equal(sessions.length, 1);
+  const saved = await loadSession(sessions[0].id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.deepEqual(saved.history.filter(turn => turn.role === 'user').map(turn => turn.text), ['First task', 'Second task', 'Third task']);
+  assert.equal(saved.pendingMessages.length, 0);
+});
+test('live commands inspect state and manage the queue without becoming model messages', async t => {
+  const { cwd, config } = await environment(t); let submit, requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => {
+    requests++;
+    submit('discard queued message', 'after');
+    for (const command of ['/status', '/usage', '/context', '/help', '/skills list', '/skills show code-review', '/queue remove 1', '/queue clear']) assert.equal(submit(command, 'steer'), true);
+    assert.equal(submit('/model beta/other', 'steer'), false);
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Done' })));
+  });
+  await saveConfig(config); const ui = script(['First task', '/exit']);
+  ui.startTaskInput = options => { submit = options.onSubmit; return { resume() {}, pause() {}, close() {} }; };
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.equal(requests, 1);
+  const saved = await loadSession((await listSessions())[0].id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.deepEqual(saved.history.filter(turn => turn.role === 'user').map(turn => turn.text), ['First task']);
+  assert.equal(saved.pendingMessages.length, 0); assert.equal(saved.profile, 'alpha');
+  assert.ok(ui.logs.some(line => line.includes('unavailable while running')));
+  assert.ok(ui.logs.some(line => line.includes('code-review')));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('live goal controls and hook inspection stay out of provider messages and queues', async t => {
+  const { cwd, config } = await environment(t); let submit, requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => {
+    requests++; for (const command of ['/goal status', '/goal pause', '/hooks list']) assert.equal(submit(command, 'steer'), true);
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Paused as requested.' })));
+  }); await saveConfig(config);
+  const ui = script(['/goal Work until verified', '/exit']);
+  ui.startTaskInput = options => { submit = options.onSubmit; return { resume() {}, pause() {}, close() {} }; };
+  await main(['--cwd', cwd], { ui }); assert.equal(requests, 1);
+  const saved = await loadSession((await listSessions())[0].id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.equal(saved.goal.status, 'paused'); assert.equal(saved.pendingMessages?.length || 0, 0);
+  assert.deepEqual(saved.history.filter(turn => turn.role === 'user').map(turn => turn.text), ['Work until verified']);
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join(String.fromCharCode(10)));
+});
+test('Esc holds the queue until /queue send; queue removal and clear persist without running those messages', async t => {
+  const { cwd, config } = await environment(t); let submit, activeController, requests = 0; const payloads = [];
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    payloads.push(body);
+    if (++requests === 1) {
+      submit('Retained follow-up', 'after'); submit('Remove this', 'after');
+      activeController.abort(new Error('Cancelled'));
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Done' })));
+  });
+  await saveConfig(config);
+  const ui = script(['First task', '/queue', '/queue remove 2', '/queue send', '/queue clear', '/exit']);
+  ui.startTaskInput = options => { submit = options.onSubmit; activeController = options.controller; return { resume() {}, pause() {}, close() {} }; };
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.equal(requests, 2); assert.equal(payloads[1].input.at(-1).content, 'Retained follow-up');
+  assert.ok(ui.logs.some(line => line.includes('queued messages held')));
+  assert.ok(ui.logs.some(line => line.includes('Remove this')));
+  assert.ok(!JSON.stringify(payloads[1]).includes('Remove this'));
+});
+test('interactive provider, permission and key menus switch the correct settings without exposing secrets', async t => {
+  const { cwd, config } = await environment(t);
+  upsertKey(config, 'alpha', 'primary', 'secret-primary'); upsertKey(config, 'alpha', 'backup', 'secret-backup'); await saveCredentials(config); await saveConfig(config);
+  const ui = script(['/key', '/permissions', '/provider', '/provider alpha', '/config set maxTokens 4096', '/reasoning high', '/tools off', '/tools', '/config', '/usage', '/context', '/status', '/help', '/exit'], ['backup', 'read-only', 'beta']);
+  await main(['--cwd', cwd], { ui });
+  assert.equal(ui.selections.length, 3); assert.equal(ui.selections[0].options.initial, 'primary');
+  const saved = await loadConfig(); assert.equal(saved.profiles.alpha.activeKey, 'backup'); assert.equal(saved.profiles.alpha.maxTokens, 4096); assert.equal(saved.profiles.alpha.reasoning, 'high');
+  assert.equal(saved.profiles.beta.maxTokens, undefined); assert.equal(ui.logs.some(line => line.startsWith('ERROR')), false, ui.logs.join('\n'));
+  assert.ok(!JSON.stringify(ui.logs).includes('secret-primary')); assert.ok(!JSON.stringify(ui.selections).includes('secret-backup'));
+  assert.deepEqual(ui.complete('/key ba').map(item => item.value), ['/key backup']);
+});
+test('session rename, fork, export and picker resume preserve native history and restore provider and model', async t => {
+  const { cwd, config } = await environment(t);
+  const first = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);
+  first.history = [{ role: 'user', text: 'Please inspect this code' }, { role: 'assistant', text: 'Reviewed.', native: [{ type: 'reasoning', encrypted_content: 'private-native-data', summary: [] }] }];
+  first.usage = { input: 30, output: 12 }; await saveSession(first);
+  const second = newSession({ ...config.profiles.beta, name: 'beta' }, cwd); second.title = 'Other provider'; await saveSession(second);
+  const ui = script(['/rename Focus', '/fork Experiment', '/export review.md', '/new', '/resume', '/status', '/exit'], [second.id]);
+  await main(['--cwd', cwd, '--resume', first.id], { ui });
+  const sessions = await listSessions(); assert.equal(sessions.length, 3);
+  assert.equal(sessions.find(item => item.id === first.id).title, 'Focus');
+  const branch = sessions.find(item => item.title === 'Experiment'); assert.ok(branch);
+  const savedBranch = await loadSession(branch.id, { name: 'alpha', model: 'shared', protocol: 'responses' }, cwd);
+  assert.deepEqual(savedBranch.history, first.history); assert.equal(savedBranch.parentId, first.id);
+  const markdown = await readFile(join(cwd, 'review.md'), 'utf8'); assert.match(markdown, /Please inspect this code/); assert.match(markdown, /Reviewed\./); assert.ok(!markdown.includes('private-native-data'));
+  assert.equal((await loadConfig()).activeProfile, 'beta'); assert.ok(ui.logs.some(line => line.includes('Other provider')));
+  assert.equal(ui.logs.some(line => line.startsWith('ERROR')), false, ui.logs.join('\n'));
+});
+test('export protects existing files and workspace boundaries and fences tool output safely', async t => {
+  const { cwd, config } = await environment(t);
+  const session = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);
+  const tick = String.fromCharCode(96);
+  session.history.push({ role: 'tool', name: 'read_file', text: tick.repeat(3) + '\nfile content\n' + tick.repeat(3) });
+  assert.ok(sessionMarkdown(session).includes(tick.repeat(4) + 'text'));
+  await exportSession(session, cwd, 'out.md');
+  await assert.rejects(exportSession(session, cwd, 'out.md'), error => error.code === 'EEXIST');
+  await assert.rejects(exportSession(session, cwd, '../escape.md'), /outside/);
+  await assert.rejects(exportSession(session, cwd, '.git/config.md'), /protected/);
+});
+test('/export prompts for a folder and filename, creates directories and preserves existing exports', async t => {
+  const { cwd } = await environment(t), outside = await workspace(t), folder = join(outside, 'My exports', 'Nested');
+  const ui = script(['/export', '/export', '/exit'], [], [folder, 'My review', folder, 'My review']);
+  await main(['--cwd', cwd], { ui });
+  const file = join(folder, 'My review.md'), content = await readFile(file, 'utf8');
+  assert.match(content, /Rodas conversation/); assert.match(content, /Provider: alpha/);
+  assert.ok(ui.logs.includes('Exported conversation to ' + file));
+  assert.ok(ui.logs.some(line => line.startsWith('ERROR') && line.includes('EEXIST')));
+  assert.equal(await readFile(file, 'utf8'), content);
+});
+test('/export cancels either prompt without writing files and accepts a quoted destination shortcut', async t => {
+  const { cwd } = await environment(t), outside = await workspace(t);
+  const cancelled = script(['/export', '/export', '/exit'], [], [null, outside, null]);
+  await main(['--cwd', cwd], { ui: cancelled }); assert.deepEqual(await readdir(outside), []);
+  assert.equal(cancelled.logs.filter(line => line === 'Export cancelled.').length, 2);
+  const file = join(outside, 'Quoted report.md'), direct = script(['/export "' + file + '"', '/exit']);
+  await main(['--cwd', cwd], { ui: direct });
+  assert.match(await readFile(file, 'utf8'), /Rodas conversation/);
+  assert.ok(!direct.logs.some(line => line.startsWith('ERROR')), direct.logs.join('\n'));
+});
+test('Git diff command shows staged, unstaged and untracked changes without modifying files', async t => {
+  const cwd = await workspace(t);
+  const git = args => execFileSync('git', args, { cwd, windowsHide: true, stdio: 'pipe' });
+  git(['init']); await writeFile(join(cwd, 'tracked.txt'), 'before\n'); git(['add', 'tracked.txt']);
+  git(['-c', 'user.name=Rodas Test', '-c', 'user.email=rodas-test@example.invalid', 'commit', '-m', 'fixture']);
+  await writeFile(join(cwd, 'tracked.txt'), 'after\n'); await writeFile(join(cwd, 'new.txt'), 'untracked\n');
+  const diff = await workspaceDiff(cwd); assert.match(diff, /Unstaged changes/); assert.match(diff, /\+after/); assert.match(diff, /Untracked files[\s\S]*new.txt/);
+  assert.equal(await readFile(join(cwd, 'tracked.txt'), 'utf8'), 'after\n');
+});
