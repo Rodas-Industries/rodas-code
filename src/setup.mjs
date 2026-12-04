@@ -126,3 +126,20 @@ export async function manageKeys(config, name, args, ui) {
   await saveCredentials(config); await saveConfig(config);
   ui.info(action === 'add' ? `Key saved for ${name}.` : action === 'use' ? `Default key for ${name}: ${keyName}` : `Removed ${keyName} from ${name}.`);
 }
+export async function removeProvider(config, name, ui, { current } = {}) {
+  if (!name || !Object.hasOwn(config.profiles, name)) throw new Error('Choose an existing provider: /provider remove <name>.');
+  const remaining = Object.keys(config.profiles).filter(item => item !== name);
+  if (!remaining.length) throw new Error('Add another provider with /setup before removing the last provider.');
+  const fallback = config.activeProfile !== name ? config.activeProfile : remaining.find(item => config.profiles[item].model) || remaining[0];
+  if (current === name && !config.profiles[fallback].model) throw new Error('Configure a model on another provider before removing the current provider.');
+  if (!await confirm(ui, 'Remove provider ' + name + ' and its saved API keys? Saved conversations will be kept.')) return false;
+  const draft = { ...config, profiles: { ...config.profiles }, activeProfile: fallback };
+  delete draft.profiles[name];
+  Object.defineProperty(draft, 'credentials', { value: structuredClone(credentialStore(config)), configurable: true });
+  delete draft.credentials.profiles[name];
+  await saveConfig(draft); await saveCredentials(draft);
+  config.profiles = draft.profiles; config.activeProfile = draft.activeProfile;
+  Object.defineProperty(config, 'credentials', { value: draft.credentials, configurable: true });
+  ui.info('Removed provider ' + name + ' and its saved API keys. Saved conversations were kept.');
+  return true;
+}

@@ -5,8 +5,8 @@ export const MODES = [
   { value: 'full-access', label: 'Full access', description: 'Unsandboxed shell and file edits without approval' },
 ];
 export const COMMANDS = [
-  { name: '/model', args: '[provider/model]', description: 'Search and switch models across providers', group: 'Configure', aliases: [] },
-  { name: '/provider', args: '[name]', description: 'Choose a saved provider', group: 'Configure', aliases: ['/profile', '/providers'] },
+  { name: '/model', args: '[provider/model|refresh]', description: 'Search and switch models across providers', group: 'Configure', aliases: [] },
+  { name: '/provider', args: '[name|remove <name>]', description: 'Choose or remove a saved provider', group: 'Configure', aliases: ['/profile', '/providers'] },
   { name: '/permissions', args: '[mode]', description: 'Choose when Rodas asks for approval', group: 'Configure', aliases: ['/mode'] },
   { name: '/task-mode', args: '[plan|edit]', description: 'Switch Plan / Edit mode (Shift+Tab)', group: 'Configure', aliases: [] },
   { name: '/key', args: '[name]', description: 'Choose a saved API key for this provider', group: 'Configure', aliases: [] },
@@ -38,7 +38,7 @@ export const COMMANDS = [
   { name: '/diff', args: '', description: 'Show tracked changes in this Git workspace', group: 'Inspect', aliases: [] },
   { name: '/doctor', args: '', description: 'Check endpoint connectivity and model access', group: 'Inspect', aliases: [] },
   { name: '/update', args: '[check|on|off|status]', description: 'Manage automatic GitHub updates', group: 'Configure', aliases: [] },
-  { name: '/models', args: '[manage [provider]]', description: 'List models or choose which models each provider shows', group: 'Inspect', aliases: [] },
+  { name: '/models', args: '[refresh|manage [provider]]', description: 'List, refresh, or choose visible provider models', group: 'Inspect', aliases: [] },
   { name: '/retry', args: '', description: 'Continue from saved context after an error', group: 'Conversation', aliases: [] },
   { name: '/continue', args: '', description: 'Let the agent continue its current task', group: 'Conversation', aliases: [] },
   { name: '/goal', args: '[objective|status|pause|resume|clear]', description: 'Run a persistent goal with bounded automatic continuation', group: 'Conversation', aliases: [] },
@@ -63,7 +63,7 @@ export function commandCompletions(line, { providers = [], models = [], keys = [
   if (running && !RUNNING_COMMANDS.has(name)) return [];
   let values = [];
   if (name === '/update') values = ['check', 'on', 'off', 'status'].map(value => ({ value }));
-  if (name === '/models') values = [{ value: 'manage', description: 'Choose visible models for a provider' }, ...providers.map(provider => ({ value: 'manage ' + (provider.value || provider) }))];
+  if (name === '/models') values = [{ value: 'refresh', description: 'Refresh the 10-minute model cache now' }, { value: 'manage', description: 'Choose visible models for a provider' }, ...providers.map(provider => ({ value: 'manage ' + (provider.value || provider) }))];
   if (name === '/task-mode') values = ['plan', 'edit'].map(value => ({ value }));
   if (name === '/theme') values = ['aurora', 'slate', 'ember', 'plain'].map(value => ({ value }));
   if (name === '/subagents') values = ['allow', 'allow read-only', 'allow auto-edit', 'deny', 'show', 'cancel'].map(value => ({ value }));
@@ -72,6 +72,9 @@ export function commandCompletions(line, { providers = [], models = [], keys = [
   if (name === '/hooks') values = (running ? ['list'] : ['list', 'add', 'enable', 'disable', 'remove']).map(value => ({ value }));
   if (name === '/model') values = models.map(model => ({ value: `${model.provider}/${model.id}`, label: model.id, description: model.provider }));
   if (name === '/provider') values = providers.map(provider => typeof provider === 'string' ? { value: provider } : provider);
+  if (name === '/model') values.push({ value: 'refresh', description: 'Refresh the 10-minute model cache and open the picker' });
+  if (name === '/provider') values.push({ value: 'remove', description: 'Remove a provider and its saved keys after confirmation' });
+  if (name === '/provider' && query.startsWith('remove ')) values = providers.map(provider => ({ value: 'remove ' + (provider.value || provider), description: 'Remove saved provider and keys' }));
   if (name === '/permissions') values = MODES.map(mode => ({ value: mode.value, description: mode.description }));
   if (name === '/key') values = keys.map(value => ({ value }));
   if (name === '/resume') values = [{ value: 'latest', description: 'Most recent compatible session' }, ...sessions.map(session => ({ value: session.id.slice(0, 8), description: session.title }))];

@@ -1,14 +1,32 @@
-import { withCredentials, validateProfile, savedKeys, saveConfig } from './config.mjs';
+import { createHash } from 'node:crypto';
+import { withCredentials, validateProfile, savedKeys, saveConfig, credentialCandidates, dataDir } from './config.mjs';
 import { discoverModels } from './providers.mjs';
 import { clean } from './ui.mjs';
 
-export async function collectModels(config, { current, only, discover = discoverModels, signal, includeHidden = false } = {}) {
+export const MODEL_CACHE_TTL = 10 * 60 * 1000;
+const discoveryCaches = new WeakMap();
+async function cachedDiscovery(profile, { discover, signal, refresh, now }) {
+  signal?.throwIfAborted();
+  let cache = discoveryCaches.get(discover);
+  if (!cache) { cache = new Map(); discoveryCaches.set(discover, cache); }
+  const key = createHash('sha256').update(JSON.stringify({ home: dataDir(), name: profile.name, baseUrl: profile.baseUrl, protocol: profile.protocol, headers: profile.headers, credentials: credentialCandidates(profile) })).digest('hex');
+  const entry = cache.get(key);
+  if (!refresh && entry && now >= entry.time && now - entry.time < MODEL_CACHE_TTL) return structuredClone(entry.models);
+  const models = await discover(profile, { signal });
+  signal?.throwIfAborted();
+  if (!Array.isArray(models)) throw new Error('Model discovery must return a model list.');
+  cache.delete(key);
+  cache.set(key, { time: now, models: structuredClone(models) });
+  if (cache.size > 128) cache.delete(cache.keys().next().value);
+  return models;
+}
+export async function collectModels(config, { current, only, discover = discoverModels, signal, includeHidden = false, refresh = false, now = Date.now() } = {}) {
   const names = only ? [only] : Object.keys(config.profiles).filter(name => name === current?.name || config.profiles[name].model || config.profiles[name].authMode || savedKeys(config, name).length);
   const results = await Promise.allSettled(names.map(async name => {
     if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown provider: ${name}`);
     const profile = current?.name === name ? current : { ...withCredentials(config, name), ignoreGlobalKey: name !== config.activeProfile }; validateProfile(profile);
     let models = [], error;
-    try { models = await discover(profile, { signal }); } catch (failure) { error = failure.message; }
+    try { models = await cachedDiscovery(profile, { discover, signal, refresh, now }); } catch (failure) { error = failure.message; }
     const ids = new Map(models.map(model => [model.id, model]));
     if (profile.model && !ids.has(profile.model)) ids.set(profile.model, { id: profile.model, configured: true });
     for (const id of config.profiles[name].enabledModels || []) if (!ids.has(id)) ids.set(id, { id, configured: true });
@@ -23,12 +41,12 @@ export async function collectModels(config, { current, only, discover = discover
   const allModels = models.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
   return { models: includeHidden ? allModels : allModels.filter(model => !Array.isArray(config.profiles[model.provider].enabledModels) || config.profiles[model.provider].enabledModels.includes(model.id)), allModels, errors };
 }
-export async function manageModels(config, ui, { current, only, discover } = {}) {
+export async function manageModels(config, ui, { current, only, discover, refresh = false } = {}) {
   const provider = only || await ui.select('Provider model visibility', Object.entries(config.profiles).map(([value, profile]) => ({ value, label: value, description: profile.model })));
   if (!provider) return;
   if (!Object.hasOwn(config.profiles, provider)) throw new Error('Unknown provider: ' + provider);
   if (!ui.multiselect) throw new Error('Model checklist requires an interactive terminal.');
-  const catalog = await collectModels(config, { current, only: provider, discover, includeHidden: true });
+  const catalog = await collectModels(config, { current, only: provider, discover, includeHidden: true, refresh });
   if (catalog.errors.length) throw new Error(catalog.errors[0].message);
   const profile = config.profiles[provider], ids = catalog.models.map(model => model.id);
   const selected = await ui.multiselect('Models shown for ' + provider, ids.map(value => ({ value, label: value })), { checked: profile.enabledModels || ids });
@@ -47,10 +65,10 @@ export function modelTarget(config, value, current, models = []) {
   if (matches.length > 1) throw new Error(`This model exists on multiple providers. Choose ${matches.map(model => `${model.provider}/${model.id}`).join(' or ')}.`);
   return matches.length ? { ...(current?.name === matches[0].provider ? current : withCredentials(config, matches[0].provider)), model: value } : { ...current, model: value };
 }
-export async function showModels(config, ui, { current, only, json = false, select = false, discover, onCatalog = () => {} } = {}) {
+export async function showModels(config, ui, { current, only, json = false, select = false, discover, refresh = false, onCatalog = () => {} } = {}) {
   ui.startSpinner('Loading models from providers');
   const controller = new AbortController(), stopCancel = ui.watchCancel?.(controller) || (() => {});
-  let catalog; try { catalog = await collectModels(config, { current, only, discover, signal: controller.signal }); } finally { stopCancel(); ui.stopSpinner(); }
+  let catalog; try { catalog = await collectModels(config, { current, only, discover, signal: controller.signal, refresh }); } finally { stopCancel(); ui.stopSpinner(); }
   if (!json && ui.multiselect && (ui.input ? !!ui.input.isTTY : ui.output?.isTTY !== false)) {
     let changed = false;
     for (const [provider, profile] of Object.entries(config.profiles)) {

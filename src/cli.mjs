@@ -7,7 +7,7 @@ import { UI, clean } from './ui.mjs';
 import { newSession, saveSession, listSessions, loadSession, forkSession, exportSession, switchSessionProfile } from './session.mjs';
 import { runAgent, systemPrompt } from './agent.mjs';
 import { contextInfo, contextLabel } from './context.mjs';
-import { setup, manageKeys } from './setup.mjs';
+import { setup, manageKeys, removeProvider } from './setup.mjs';
 import { showModels, modelTarget, collectModels, manageModels } from './models.mjs';
 import { COMMANDS as SLASH_COMMANDS, MODES, RUNNING_COMMANDS, commandCompletions, canonicalCommand } from './commands.mjs';
 import { WorkspaceTools, TOOL_DEFINITIONS } from './tools.mjs';
@@ -43,6 +43,7 @@ const HELP = `
     rodas doctor                   Check configuration and connectivity
     rodas update [check|on|off|status] Manage GitHub updates
     rodas profiles [name]          List profiles or select a default
+    rodas providers remove <name>  Remove a provider and its saved keys
     rodas config set <key> <value>  Edit the active profile
     rodas sessions                 List saved conversations
     rodas tasks                    List daemon tasks
@@ -213,6 +214,10 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   if (command === 'keys') return manageKeys(config, flags.profile || config.activeProfile, args, ui);
   if (command === 'config') { const name = flags.profile || config.activeProfile; editConfig(config, args, name); await saveConfig(config); ui.info(`Updated ${name}.${args[1]}`); return; }
   if (command === 'profiles' || command === 'providers') {
+    if (args[0] === 'remove') {
+      if (args.length !== 2) throw new Error('Use rodas providers remove <name>.');
+      await removeProvider(config, args[1], ui); return;
+    }
     if (args[0]) { if (!Object.hasOwn(config.profiles, args[0])) throw new Error(`Unknown profile: ${args[0]}`); config.activeProfile = args[0]; await saveConfig(config); }
     for (const [name, profile] of Object.entries(config.profiles)) ui.line(`  ${name === config.activeProfile ? ui.c('36', '●') : '○'} ${clean(name)} ${ui.muted(`${profile.protocol} · ${profile.model || 'no model'} · ${profile.baseUrl}`)}`);
     return;
@@ -222,7 +227,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   const skills = new SkillLibrary({ cwd }); await skills.discover();
   if (command === 'skills') return manageSkills(args, { skills, ui, cwd, global: !!flags.global });
   let profile = resolveProfile(config, flags);
-  if (command === 'models') return args[0] === 'manage' ? manageModels(config, ui, { current: profile, only: args[1] || flags.profile }) : showModels(config, ui, { current: profile, only: flags.profile, json: flags.json });
+  if (command === 'models') return args[0] === 'manage' ? manageModels(config, ui, { current: profile, only: args[1] || flags.profile }) : showModels(config, ui, { current: profile, only: flags.profile, json: flags.json, refresh: args[0] === 'refresh' });
   if (command === 'doctor') return doctor(profile, cwd, ui);
   if (command === 'sessions') {
     const sessions = await listSessions();
@@ -607,15 +612,24 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         const clearPin = actions[0] === 'use' || actions[0] === 'remove' && actions[1] === profile.keyOverride;
         profile = withCredentials(config, profile.name, { ...profile, activeKey: config.profiles[profile.name].activeKey, keyOverride: clearPin ? undefined : profile.keyOverride });
       }
-      else if (name === '/models') { if (parts[0] === 'manage') { await manageModels(config, ui, { current: profile, only: parts[1] }); modelCatalog = (await collectModels(config, { current: profile })).models; } else await showModels(config, ui, { current: profile, json: flags.json, onCatalog: cacheModels }); }
+      else if (name === '/models') { if (parts[0] === 'manage') { await manageModels(config, ui, { current: profile, only: parts[1] }); modelCatalog = (await collectModels(config, { current: profile })).models; } else await showModels(config, ui, { current: profile, json: flags.json, onCatalog: cacheModels, refresh: value === 'refresh' }); }
       else if (name === '/model') {
         let next;
-        if (!value) next = await showModels(config, ui, { current: profile, select: true, onCatalog: cacheModels });
+        if (!value || value === 'refresh') next = await showModels(config, ui, { current: profile, select: true, onCatalog: cacheModels, refresh: value === 'refresh' });
         else if (Object.hasOwn(config.profiles, value.split('/')[0])) next = modelTarget(config, value, profile);
         else { const catalog = await collectModels(config, { current: profile }); cacheModels(catalog); next = modelTarget(config, value, profile, catalog.models); }
         if (next) await chooseProfile(next);
       }
       else if (name === '/provider') {
+        if (parts[0] === 'remove') {
+          if (parts.length !== 2) throw new Error('Use /provider remove <name>.');
+          const removed = parts[1];
+          if (await removeProvider(config, removed, ui, { current: profile.name })) {
+            modelCatalog = modelCatalog.filter(model => model.provider !== removed);
+            if (profile.name === removed) await chooseProfile(resolveProfile(config));
+          }
+          continue;
+        }
         const chosen = value || (typeof ui.select === 'function' ? await ui.select('Choose a provider', Object.entries(config.profiles).map(([value, data]) => ({ value, label: value, description: `${data.model || 'No model'} · ${data.protocol} · ${data.baseUrl}` })), { initial: profile.name }) : null);
         if (chosen) { const next = resolveProfile(config, { profile: chosen }); if (!next.model) throw new Error('This provider has no model. Use /setup.'); await chooseProfile(next); }
       } else if (name === '/permissions') {

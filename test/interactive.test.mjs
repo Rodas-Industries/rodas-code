@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { UI, clean } from '../src/ui.mjs';
 import { main } from '../src/cli.mjs';
-import { defaults, saveConfig, saveCredentials, loadConfig, upsertKey, PRESETS } from '../src/config.mjs';
+import { defaults, saveConfig, saveCredentials, loadConfig, upsertKey, savedKeys, PRESETS } from '../src/config.mjs';
 import { newSession, saveSession, loadSession, listSessions, sessionMarkdown, exportSession } from '../src/session.mjs';
 import { workspaceDiff } from '../src/workspace.mjs';
 import { workspace, server, answer } from './helpers.mjs';
@@ -53,6 +53,22 @@ test('startup update consent uses the real CLI path once and slash controls pers
   await main(['--cwd', cwd], { ui: second, updates: true });
   assert.equal(second.selections.length, 0);
   assert.equal(updateChecks, 2);
+});
+test('removing the current provider from the CLI retains history and switches to another provider', async t => {
+  const { cwd, config } = await environment(t);
+  upsertKey(config, 'alpha', 'primary', 'fixture-alpha-secret'); upsertKey(config, 'beta', 'primary', 'fixture-beta-secret');
+  await saveCredentials(config);
+  const original = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);
+  original.history.push({ role: 'user', text: 'Keep my conversation when removing this provider.' });
+  await saveSession(original);
+  const output = script(['/provider remove alpha', '/status', '/exit'], ['yes']);
+  await main(['--cwd', cwd, '--resume', original.id], { ui: output });
+  const stored = await loadConfig(); assert.equal(stored.activeProfile, 'beta'); assert.equal(stored.profiles.alpha, undefined);
+  assert.equal(savedKeys(stored, 'alpha').length, 0); assert.equal(savedKeys(stored, 'beta').length, 1);
+  const continued = await loadSession(original.id, { ...stored.profiles.beta, name: 'beta' }, cwd);
+  assert.equal(continued.id, original.id); assert.equal(continued.profile, 'beta');
+  assert.ok(continued.history.some(turn => turn.text.includes('Keep my conversation')));
+  assert.ok(!output.logs.some(line => line.startsWith('ERROR')));
 });
 test('live /exit detaches and launch resume restores the running conversation without another request', async t => {
   const { cwd, config } = await environment(t); let response, submit, requests = 0;

@@ -153,6 +153,12 @@ The CLI never reads Rodas Router's `.env` or production database. Configure the 
 
 ## Multiple providers and models
 
+Model discovery is cached in memory for 10 minutes per provider connection and credentials. Reopening `/model` during that interval reuses the catalog; model switching and visibility checklists still reflect your current settings. Endpoint, protocol, header, or API key changes use a fresh catalog. Use `/model refresh` to bypass the cache and open the picker, or `/models refresh` to refresh and list models. A new CLI process starts with an empty cache.
+
+Remove a saved provider directly with `/provider remove <name>` (also `/providers remove <name>`), or run `rodas providers remove <name>` from your terminal. Rodas asks for confirmation, removes that provider's saved API keys, and keeps saved conversations. Removing the active provider switches the current conversation to another configured provider and retains its history. Add a replacement with `/setup` before removing your last provider.
+
+Each provider's configured protocol determines the client request format: responses, chat-completions, or messages. Rodas Router chooses the upstream route and performs supported translations. Its model catalog does not expose each alias's upstream protocol, so the CLI does not guess it from the model name. Choose a client protocol allowed by the router route; /status shows the current selection.
+
 Keep several providers configured simultaneously. Run `rodas setup` again or choose **Add another provider** in the wizard. Use different profile names for separate gateways or accounts, including providers that speak the same protocol.
 
 `/model` opens a searchable picker with the provider beside every model. Move with ↑↓ and press Enter to select; Esc keeps the current selection:
