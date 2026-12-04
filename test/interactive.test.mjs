@@ -158,7 +158,7 @@ test('client identity changes apply to the next request without changing protoco
   }); await saveConfig(config);
   const ui = script(['/config set clientIdentity codex', '/status', 'First', '/config set clientIdentity rodas', 'Second', '/exit']);
   await main(['--cwd', cwd, '--no-tools'], { ui });
-  assert.equal(seen.length, 2); assert.match(seen[0].agent, /^codex_cli_rs\//); assert.equal(seen[0].originator, 'codex_cli_rs');
+  assert.equal(seen.length, 2, ui.logs.join('\n')); assert.match(seen[0].agent, /^codex_cli_rs\//); assert.equal(seen[0].originator, 'codex_cli_rs');
   assert.match(seen[1].agent, /^rodas-cli\//); assert.equal(seen[1].originator, undefined);
   assert.ok(seen.every(item => item.path.endsWith('/responses')));
   assert.ok(JSON.stringify(seen[1].body).includes('First')); assert.ok(JSON.stringify(seen[1].body).includes('Second'));
