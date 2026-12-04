@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { gunzipSync } from 'node:zlib';
 import { atomicJson, dataDir, readJson, VERSION } from './config.mjs';
 
-export const RELEASES_URL = 'https://api.github.com/repos/Rodas-Industries/rodas-cli/releases/latest';
+export const RELEASES_URL = 'https://api.github.com/repos/Rodas-Industries/rodas-cli/releases';
 const LIMIT = 30 * 1024 * 1024;
 const statePath = home => join(home, 'updates.json');
 export function stableVersion(value) {
@@ -14,11 +14,36 @@ export function stableVersion(value) {
   const parts = match?.slice(1).map(Number);
   return parts?.every(Number.isSafeInteger) ? parts : null;
 }
+function parseVersion(value) {
+  if (typeof value !== 'string') return null;
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const core = match.slice(1, 4).map(Number), pre = match[4]?.split('.') || [];
+  if (!core.every(Number.isSafeInteger) || pre.some(part => /^0\d+$/.test(part))) return null;
+  return { core, pre };
+}
+function compareVersions(a, b) {
+  for (let i = 0; i < 3; i++) { if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1; }
+  if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1;
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const left = a.pre[i], right = b.pre[i];
+    if (left === right) continue;
+    if (left === undefined || right === undefined) return left === undefined ? -1 : 1;
+    const numericLeft = /^\d+$/.test(left), numericRight = /^\d+$/.test(right);
+    if (numericLeft !== numericRight) return numericLeft ? -1 : 1;
+    if (numericLeft && left.length !== right.length) return left.length > right.length ? 1 : -1;
+    return left > right ? 1 : -1;
+  }
+  return 0;
+}
+export function updateChannel(current = VERSION) {
+  const version = parseVersion(current);
+  return version && (version.core[0] === 0 || version.pre.length) ? 'preview' : 'stable';
+}
 export function newerVersion(candidate, current = VERSION) {
-  const a = stableVersion(candidate), b = stableVersion(current);
+  const a = parseVersion(candidate), b = parseVersion(current);
   if (!a || !b) return false;
-  for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i]; }
-  return false;
+  return compareVersions(a, b) > 0;
 }
 function trustedUrl(value) {
   const url = new URL(value);
@@ -45,19 +70,32 @@ async function download(url, { fetcher = fetch, limit = LIMIT, missing = false }
   throw new Error('Too many update redirects.');
 }
 export async function latestRelease({ fetcher = fetch, current = VERSION } = {}) {
-  const bytes = await download(RELEASES_URL, { fetcher, limit: 1024 * 1024, missing: true });
-  if (!bytes) return null;
-  const release = JSON.parse(bytes.toString('utf8'));
-  if (release.draft || release.prerelease || !newerVersion(release.tag_name, current)) return null;
+  const channel = updateChannel(current);
+  let release;
+  for (let page = 1; page <= 10; page++) {
+    const bytes = await download(RELEASES_URL + '?per_page=100&page=' + page, { fetcher, limit: 4 * 1024 * 1024, missing: true });
+    if (!bytes) { if (page === 1) return null; throw new Error('GitHub release listing became unavailable.'); }
+    const releases = JSON.parse(bytes.toString('utf8'));
+    if (!Array.isArray(releases) || releases.length > 100) throw new Error('Invalid GitHub release list.');
+    for (const candidate of releases) {
+      if (!candidate || typeof candidate !== 'object' || candidate.draft || !newerVersion(candidate.tag_name, current)) continue;
+      if (channel === 'stable' && (candidate.prerelease || parseVersion(candidate.tag_name).pre.length)) continue;
+      if (!release || newerVersion(candidate.tag_name, release.tag_name)) release = candidate;
+    }
+    if (releases.length < 100) break;
+    if (page === 10) throw new Error('GitHub release listing exceeds the update check limit.');
+  }
+  if (!release) return null;
   const version = release.tag_name.replace(/^v/, '');
   const name = 'rodas-cli-' + version + '.tgz';
-  const asset = release.assets?.find(item => item.name === name);
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const asset = assets.find(item => item?.name === name);
   if (!asset) throw new Error('Release ' + version + ' has no installable CLI package.');
   const expected = 'https://github.com/Rodas-Industries/rodas-cli/releases/download/' + release.tag_name + '/';
   if (asset.browser_download_url !== expected + name) throw new Error('Unexpected release asset URL.');
   let digest = /^sha256:([a-f0-9]{64})$/i.exec(asset.digest || '')?.[1];
   if (!digest) {
-    const sums = release.assets.find(item => item.name === 'SHA256SUMS');
+    const sums = assets.find(item => item?.name === 'SHA256SUMS');
     if (sums?.browser_download_url !== expected + 'SHA256SUMS') throw new Error('Release has no SHA256 checksum.');
     const content = await download(sums.browser_download_url, { fetcher, limit: 65536 });
     digest = content.toString('utf8').split(/\r?\n/).map(line => /^([a-f0-9]{64})\s+\*?(.+)$/.exec(line)).find(match => match?.[2] === name)?.[1];
@@ -128,6 +166,7 @@ export async function installRelease(release, { home = dataDir(), fetcher = fetc
 }
 export async function manageUpdates(action = 'install', ui, options = {}) {
   const home = options.home || dataDir();
+  const current = options.current ?? VERSION, channel = updateChannel(current);
   if (!['install', 'check', 'on', 'off', 'status'].includes(action)) throw new Error('Use update [check|on|off|status].');
   const state = await readJson(statePath(home), {});
   if (action === 'on' || action === 'off') {
@@ -135,9 +174,9 @@ export async function manageUpdates(action = 'install', ui, options = {}) {
     await atomicJson(statePath(home), state);
     ui.info('Automatic GitHub updates ' + (state.enabled ? 'enabled. Updates install at startup.' : 'disabled. Daily checks and update notices remain enabled.')); return;
   }
-  if (action === 'status') { ui.info('Automatic GitHub updates: ' + (state.enabled === true ? 'enabled' : state.enabled === false ? 'disabled' : 'not configured') + '. Daily checks and update notices are enabled.'); return; }
+  if (action === 'status') { ui.info('Automatic GitHub updates: ' + (state.enabled === true ? 'enabled' : state.enabled === false ? 'disabled' : 'not configured') + '. Update channel: ' + channel + '. Daily checks and update notices are enabled.'); return; }
   const release = await latestRelease(options);
-  if (!release) { ui.info('No newer published stable release is available. Current version: ' + VERSION); return; }
+  if (!release) { ui.info('No newer published release is available on the ' + channel + ' update channel. Current version: ' + current); return; }
   ui.info('Rodas ' + release.version + ' is available on GitHub.');
   if (action === 'check') { ui.info('Run rodas update to install it, or rodas update on to enable automatic installation.'); return { availableVersion: release.version }; }
   ui.info('Verifying and installing update...');
@@ -147,25 +186,26 @@ export async function manageUpdates(action = 'install', ui, options = {}) {
 }
 export async function startupUpdates(ui, options = {}) {
   const home = options.home || dataDir();
+  const current = options.current ?? VERSION, channel = updateChannel(current);
   try {
     const state = await readJson(statePath(home), {});
     if (typeof state.enabled !== 'boolean') {
       const answer = await ui.select('Enable automatic updates from Rodas-Industries/rodas-cli on GitHub?', [
-        { value: 'yes', label: 'Enable automatic updates', description: 'Check daily at startup and install verified stable release packages globally with npm' },
+        { value: 'yes', label: 'Enable automatic updates', description: 'Check daily at startup and install verified ' + channel + '-channel packages globally with npm' },
         { value: 'no', label: 'Keep updates manual', description: 'Check daily and notify you; install only when you run rodas update' },
       ], { initial: 'no' });
       if (['yes', 'no'].includes(answer)) { state.enabled = answer === 'yes'; await atomicJson(statePath(home), state); }
     }
     const now = options.now ?? Date.now();
-    if (Number.isFinite(state.checkedAt) && now - state.checkedAt >= 0 && now - state.checkedAt < 86400000) {
-      if (newerVersion(state.availableVersion)) ui.info('Rodas ' + state.availableVersion + ' is available on GitHub. Run rodas update to install it.');
+    if (state.checkedVersion === current && state.checkedChannel === channel && Number.isFinite(state.checkedAt) && now - state.checkedAt >= 0 && now - state.checkedAt < 86400000) {
+      if (newerVersion(state.availableVersion, current)) ui.info('Rodas ' + state.availableVersion + ' is available on GitHub. Run rodas update to install it.');
       return;
     }
-    state.checkedAt = now; await atomicJson(statePath(home), state);
+    state.checkedAt = now; state.checkedVersion = current; state.checkedChannel = channel; delete state.availableVersion; await atomicJson(statePath(home), state);
     const result = await manageUpdates(state.enabled === true ? 'install' : 'check', ui, { ...options, home });
     if (result?.availableVersion) state.availableVersion = result.availableVersion;
     else delete state.availableVersion;
     await atomicJson(statePath(home), state);
     return result?.restart ? result : undefined;
-  } catch (error) { ui.info('Update skipped: ' + error.message + ' Continuing with Rodas ' + VERSION + '.'); }
+  } catch (error) { ui.info('Update skipped: ' + error.message + ' Continuing with Rodas ' + current + '.'); }
 }

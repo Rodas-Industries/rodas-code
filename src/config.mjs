@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.1';
+export const VERSION = '0.9.2';
 export const PROTOCOLS = ['responses', 'messages', 'chat-completions', 'gemini-interactions', 'gemini'];
 export const PRESETS = {
   rodas: { label: 'Rodas Router', baseUrl: 'https://rodasrouter.xyz/v1', protocol: 'responses', apiKeyEnv: 'ROUTER_API_KEY' },
