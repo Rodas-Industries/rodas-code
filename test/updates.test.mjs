@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto';
 import { stableVersion, newerVersion, latestRelease, validatePackage, installRelease, manageUpdates, startupUpdates } from '../src/updates.mjs';
 import { parseArgs } from '../src/cli.mjs';
 import { commandCompletions, RUNNING_COMMANDS } from '../src/commands.mjs';
+import { VERSION } from '../src/config.mjs';
 
-const version = '0.9.1';
+const version = VERSION.split('.').map((part, index) => index === 2 ? Number(part) + 1 : part).join('.');
 const name = 'rodas-cli-' + version + '.tgz';
 const url = 'https://github.com/Rodas-Industries/rodas-cli/releases/download/v' + version + '/' + name;
 function archive(overrides = {}, entry = 'package/package.json', type = 48) {
@@ -28,7 +29,7 @@ test('stable update versions compare numerically and reject prereleases and malf
   assert.deepEqual(stableVersion('v1.20.3'), [1, 20, 3]);
   for (const value of ['1.0.0-beta.1', '01.2.3', 'latest', '1.2', 'v1.2.3/evil']) assert.equal(stableVersion(value), null);
   assert.equal(newerVersion('0.10.0', '0.9.9'), true);
-  for (const value of ['0.9.0', '0.8.9', '0.9.1-beta']) assert.equal(newerVersion(value), false);
+  for (const value of [VERSION, '0.8.9', version + '-beta']) assert.equal(newerVersion(value), false);
 });
 test('update CLI and slash completions are registered; updates unavailable while running', () => {
   assert.equal(parseArgs(['update', 'off']).command, 'update');
@@ -37,7 +38,7 @@ test('update CLI and slash completions are registered; updates unavailable while
 });
 test('missing repo or release, same version, drafts and prereleases do not update', async () => {
   assert.equal(await latestRelease({ fetcher: async () => new Response('', { status: 404 }) }), null);
-  for (const extra of [{ draft: true }, { prerelease: true }, { tag_name: 'v0.9.0' }]) assert.equal(await latestRelease({ fetcher: async () => response(metadata(extra)) }), null);
+  for (const extra of [{ draft: true }, { prerelease: true }, { tag_name: 'v' + VERSION }]) assert.equal(await latestRelease({ fetcher: async () => response(metadata(extra)) }), null);
 });
 test('latest release selects exact package with a verified checksum source', async () => {
   assert.deepEqual(await latestRelease({ fetcher: async () => response(metadata()) }), release);

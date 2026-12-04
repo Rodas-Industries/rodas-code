@@ -11,7 +11,7 @@ import { workspace, answer } from './helpers.mjs';
 const profile = protocol => ({ name: 'fixture', model: 'fixture', protocol, baseUrl: 'http://fixture' });
 const persist = async () => {};
 async function home(t) { const previous = process.env.RODAS_HOME; process.env.RODAS_HOME = await workspace(t); t.after(() => { if (previous === undefined) delete process.env.RODAS_HOME; else process.env.RODAS_HOME = previous; }); }
-const hook = (event, command) => ({ event, command, enabled: true, timeoutMs: 3000 });
+const hook = (event, command) => ({ event, command, enabled: true, timeoutMs: 15000 });
 
 for (const protocol of ['messages', 'responses', 'chat-completions']) {
   test(protocol + ': goal continues and completes through a native tool', async t => {

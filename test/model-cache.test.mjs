@@ -42,6 +42,14 @@ test('one provider failure is not cached and cannot hide another provider catalo
   failing = false;
   const second = await collectModels(config, { discover }); assert.equal(second.errors.length, 0); assert.equal(calls, 3);
 });
+test('changing client identity or user agent refreshes identity-dependent model discovery', async () => {
+  const config = configFor(); let calls = 0;
+  const discover = async () => { calls++; return [{ id: 'first' }]; };
+  await collectModels(config, { discover });
+  config.profiles.one.clientIdentity = 'codex'; await collectModels(config, { discover });
+  config.profiles.one.userAgent = 'codex/fixture'; await collectModels(config, { discover });
+  await collectModels(config, { discover }); assert.equal(calls, 3);
+});
 test('aborted discovery does not populate the cache', async () => {
   const config = configFor(), controller = new AbortController(); let calls = 0;
   const discover = async () => { calls++; if (calls === 1) controller.abort(); return [{ id: 'first' }]; };

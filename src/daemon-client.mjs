@@ -6,7 +6,7 @@ import { dataDir, runtimeCredentials } from './config.mjs';
 import { loadSession } from './session.mjs';
 
 export const DAEMON_PROTOCOL = 1;
-export const DAEMON_CAPABILITIES = ['runtime-credentials', 'gemini', 'thinking-events'];
+export const DAEMON_CAPABILITIES = ['runtime-credentials', 'gemini', 'thinking-events', 'client-identity'];
 export const daemonPath = () => join(dataDir(), 'daemon.json');
 const mutable = ['permission', 'taskMode', 'subagentPermission', 'goal', 'plan', 'skills', 'disabledSkills', 'pendingMessages'];
 export async function daemonRequest(info, route, body, { signal, timeout = 10000 } = {}) {

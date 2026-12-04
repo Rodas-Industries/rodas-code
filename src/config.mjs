@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.9.1';
 export const PROTOCOLS = ['responses', 'messages', 'chat-completions', 'gemini-interactions', 'gemini'];
 export const PRESETS = {
   rodas: { label: 'Rodas Router', baseUrl: 'https://rodasrouter.xyz/v1', protocol: 'responses', apiKeyEnv: 'ROUTER_API_KEY' },
@@ -114,6 +114,8 @@ export function withRuntimeCredentials(profile, candidates) {
 }
 export function validateProfile(profile) {
   validateReasoningConfig(profile);
+  if (profile.clientIdentity !== undefined && !['auto', 'rodas', 'codex', 'claude-code'].includes(profile.clientIdentity)) throw new Error('clientIdentity must be auto, rodas, codex, or claude-code.');
+  if (profile.userAgent !== undefined && (typeof profile.userAgent !== 'string' || !/^[\x20-\x7e]{1,512}$/.test(profile.userAgent) || !profile.userAgent.trim())) throw new Error('userAgent must contain 1 to 512 printable ASCII characters. Use default to reset it.');
   for (const key of ['enabledModels', 'knownModels']) if (profile[key] !== undefined && (!Array.isArray(profile[key]) || profile[key].some(id => typeof id !== 'string' || !id.trim()))) throw new Error(key + ' must be a list of model IDs.');
   if (!PROTOCOLS.includes(profile.protocol)) throw new Error(`Protocol must be ${PROTOCOLS.join(', ')}.`);
   let url;
@@ -152,8 +154,21 @@ export function resolveProfile(config, flags = {}) {
   if (flags.key) profile.keyOverride = flags.key;
   return withCredentials(config, name, { ...profile, ignoreGlobalKey: false });
 }
+export function clientIdentity(profile) {
+  if (profile.clientIdentity && profile.clientIdentity !== 'auto') return profile.clientIdentity;
+  let hostname;
+  try { hostname = new URL(profile.baseUrl).hostname.toLowerCase(); } catch { return 'rodas'; }
+  if (!['rodasrouter.xyz', 'www.rodasrouter.xyz'].includes(hostname)) return 'rodas';
+  return profile.protocol === 'responses' ? 'codex' : profile.protocol === 'messages' ? 'claude-code' : 'rodas';
+}
 export function headers(profile, key = credentialCandidates(profile)[0].key) {
-  const result = { 'Content-Type': 'application/json', 'User-Agent': `rodas-cli/${VERSION}`, ...profile.headers };
+  const identity = clientIdentity(profile);
+  const agent = identity === 'codex' ? `codex_cli_rs/${VERSION} (rodas-cli)` : identity === 'claude-code' ? `claude-cli/${VERSION} (rodas-cli)` : `rodas-cli/${VERSION}`;
+  const result = { 'Content-Type': 'application/json', 'User-Agent': profile.userAgent || agent, ...(identity === 'codex' ? { originator: 'codex_cli_rs' } : {}) };
+  for (const [name, value] of Object.entries(profile.headers || {})) {
+    for (const existing of Object.keys(result)) if (existing.toLowerCase() === name.toLowerCase()) delete result[existing];
+    result[name] = value;
+  }
   if (key) for (const name of Object.keys(result)) if (/^(authorization|x-api-key|x-goog-api-key)$/i.test(name)) delete result[name];
   if (profile.protocol === 'messages') { result['anthropic-version'] = '2023-06-01'; if (key) result['x-api-key'] = key; }
   else if (['gemini', 'gemini-interactions'].includes(profile.protocol)) {

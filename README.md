@@ -6,6 +6,11 @@ Rodas is a terminal coding agent with file editing, shell tools, MCP, and persis
 
 Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with the official MCP SDK for external tools. No build step.
 
+## in 0.9.1
+
+- Automatic Codex and Claude Code client identification through the hosted Rodas Router, with provider-specific overrides and custom user agents.
+- Identity-aware model caching and consistent headers in foreground and daemon requests.
+
 ## in 0.9.0
 
 - Background subagents with explicit per-conversation opt-in, progress, reports, cancellation, and enforced access limits.
@@ -16,7 +21,7 @@ Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with t
 - Broader workspace search and detection of repeated tool loops that make no progress.
 
 ~~~text
-◆ Rodas v0.9.0  coding agent
+◆ Rodas v0.9.1  coding agent
 
   your-model-alias · rodas · responses
   ~/work/my-project
@@ -83,7 +88,7 @@ Build a shareable npm tarball:
 
 ~~~sh
 npm pack
-npm install --global ./rodas-cli-0.9.0.tgz
+npm install --global ./rodas-cli-0.9.1.tgz
 ~~~
 
 `npm pack` runs syntax checks and the test suite first. The tarball contains the executable, source modules, README, license, and dependency declarations. npm installs its MCP SDK dependencies automatically. It includes no local configuration, tests, or credentials. You can share this tarball directly.
@@ -119,6 +124,16 @@ Inside a conversation, use `/update check`, `/update on`, `/update off`, or `/up
 Missing repositories or releases mean there is no available update. Offline checks and failed automatic updates report the problem and continue with the installed CLI. Only newer stable versions are installed; prereleases and downgrades are skipped. A failed or interrupted installation can be repaired with your original package archive. If an interrupted updater leaves an update.lock file in the Rodas data directory, first ensure no updater is running, then remove that lock before retrying.
 
 For maintainers: push the project, then publish a GitHub release tagged `v<package-version>`. The release workflow validates the tag against both package.json and the CLI version, runs all checks and tests through npm pack, and attaches the package archive plus SHA256SUMS. The updater needs those release assets; uploading source alone does not make an update available. No release or npm publication is performed by installing or running this project.
+
+To publish and test an update:
+
+1. Push the versioned code and `.github/workflows/release.yml` to `Rodas-Industries/rodas-cli`.
+2. On GitHub, open **Releases**, choose **Draft a new release**, and create a tag matching the package version, such as `v0.9.1`, from that commit. Publish it as a stable release, with the prerelease option unchecked.
+3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.1.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
+4. From an older installed CLI, run `rodas update check`. This checks immediately, bypassing the daily startup interval, and leaves the installation unchanged.
+5. Run `rodas update` to test downloading, verifying, and installing that release, then run `rodas --version` to confirm the installed version.
+
+Publishing to npm is separate and is not required for GitHub updates. If GitHub Actions is unavailable, you can run `npm pack`, calculate the archive's SHA256, and attach the archive and a `SHA256SUMS` file to the release yourself. Each checksum line must contain the hash, two spaces, and the archive filename.
 
 ## Start with Rodas Router
 
@@ -223,6 +238,12 @@ Use `/reasoning` for an arrow-key menu tailored to the current model. Choices ar
 
 `/reasoning default` omits reasoning controls; `off` is a compatibility alias for default. `none` explicitly disables reasoning only where supported. Native Messages uses adaptive thinking with `output_config.effort` on modern models and thinking token budgets on older models. Responses, Chat Completions, and Gemini use their own native fields. Signed thinking blocks remain available for subsequent requests. `rodas config set reasoning high` remains a provider-wide fallback; an explicit per-model choice takes precedence.
 
+Rodas Router client identity works automatically for the hosted `rodasrouter.xyz` endpoint: Responses sends a Codex-compatible user agent and `originator: codex_cli_rs`; Messages sends a Claude Code-compatible user agent. The user agent includes the Rodas CLI name and version. Other endpoints and protocols keep the normal Rodas identity unless explicitly configured. Native API protocols, credentials, model IDs, and conversation prompts are unchanged.
+
+Use `/config set clientIdentity codex` or `/config set clientIdentity claude-code` for a self-hosted router or an explicit provider identity. `/config set clientIdentity rodas` opts out; `auto` restores endpoint/protocol-based selection. `/status` shows the resolved identity. These settings are saved per provider and apply to model discovery, model requests, and daemon tasks. Changing identity refreshes the model discovery cache.
+
+For another agent identifier, use `/config set userAgent other-agent/1.0`; `/config set userAgent default` resets it. Advanced `headers` entries in the profile override generated identity headers without duplicate header names. These are HTTP compatibility identifiers, not the actual Codex or Claude Code harness or a replacement for provider API access. From the shell, the same settings are available through `rodas config set clientIdentity codex --profile rodas` and `rodas config set userAgent other-agent/1.0 --profile rodas`.
+
 Override a profile for one run:
 
 ~~~sh
@@ -311,7 +332,7 @@ Use /thinking to toggle thinking previews, or /thinking on, /thinking off, and /
 
 Thinking events are supported for Anthropic Messages, Responses, compatible Chat Completions providers that return reasoning_content or reasoning, and both native Gemini protocols. Responses requests with a configured reasoning effort request an automatic reasoning summary. Gemini Interactions requests automatic thought summaries, and generateContent requests thoughts when a native thinking configuration is set. A provider that exposes no readable thinking still gets the animated waiting indicator. Daemon reconnects restore the current activity and available thinking preview without starting another generation.
 
-Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.0 header and a composer at the bottom. Page Up / Page Down scroll conversation output; End returns to the latest output when scrolled. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
+Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.1 header and a composer at the bottom. Page Up / Page Down scroll conversation output; End returns to the latest output when scrolled. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
 
 Press **Shift+Tab** to switch between **Edit** and the visibly marked **Plan mode**, including while working. You can also use /task-mode plan or /task-mode edit. Plan mode enforces read-only file inspection: file writes, shell commands, MCP calls, and shell hooks are blocked even with full-access permissions. Switching modes affects the next tool boundary. The mode is saved with the conversation. In Edit mode the agent can still maintain a plan with update_plan without asking you to switch modes.
 

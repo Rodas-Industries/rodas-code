@@ -1,7 +1,7 @@
 import { resolve, extname } from 'node:path';
 import { manageUpdates, startupUpdates } from './updates.mjs';
 import { stat } from 'node:fs/promises';
-import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION } from './config.mjs';
+import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION, clientIdentity } from './config.mjs';
 import { discoverModels, checkedFetch } from './providers.mjs';
 import { UI, clean } from './ui.mjs';
 import { newSession, saveSession, listSessions, loadSession, forkSession, exportSession, switchSessionProfile } from './session.mjs';
@@ -141,12 +141,13 @@ async function doctor(profile, cwd, ui) {
 function editConfig(config, args, name = config.activeProfile) {
   if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown provider: ${name}`);
   const [action, key, ...rest] = args;
-  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude> <value>');
-  if (!['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
+  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|clientIdentity|userAgent> <value>');
+  if (!['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
   const value = rest.join(' ');
   if (key === 'responsesInclude' && !['auto', 'true', 'false'].includes(value)) throw new Error('responsesInclude must be auto, true, or false.');
   const profile = { ...config.profiles[name], [key]: ['maxTokens', 'contextWindow', 'thinkingBudget'].includes(key) ? Number(value) : key === 'responsesInclude' ? value === 'auto' ? undefined : value === 'true' : value };
   if (key === 'reasoning' && value === 'off') delete profile.reasoning;
+  if (key === 'userAgent' && value === 'default') delete profile.userAgent;
   validateProfile(profile); config.profiles[name] = profile;
 }
 async function manageSkills(args, { skills, session, ui, cwd, global = false, picker = false }) {
@@ -660,7 +661,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         if (!MODES.some(item => item.value === chosen)) throw new Error('Unknown permission mode.');
         mode = chosen; session.permission = mode; await persistSession(session);
         ui.info(`Permissions: ${mode} · saved for this conversation${mode === 'full-access' ? ' · shell commands run without approval and are not sandboxed' : ''}`);
-      } else if (name === '/status') { ui.info(`${session.id} · ${profile.model} · ${profile.protocol}`); ui.info(`${session.history.length} items · ${session.usage.input} input / ${session.usage.output} output tokens`); ui.info(`${cwd} · ${mode} · ${profile.baseUrl}`); }
+      } else if (name === '/status') { ui.info(`${session.id} · ${profile.model} · ${profile.protocol}`); ui.info(`${session.history.length} items · ${session.usage.input} input / ${session.usage.output} output tokens`); ui.info(`${cwd} · ${mode} · ${profile.baseUrl}`); ui.info('Client identity: ' + clientIdentity(profile) + ' (' + (profile.clientIdentity || 'auto') + ')'); }
       else if (name === '/save') { await persistSession(session); ui.info(`Saved ${session.id}`); }
       else if (name === '/sessions' || name === '/resume') await pickSession(value);
       else if (name === '/rename') {
@@ -716,7 +717,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         profile = await manageReasoning(config, profile, ui, value, modelCatalog.find(model => model.provider === profile.name && model.id === profile.model));
       }
       else if (name === '/config') {
-        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude']) ui.info(`${key}: ${profile[key] ?? 'default'}`); }
+        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
         else {
           editConfig(config, parts, profile.name); await saveConfig(config);
           const key = parts[1]; const next = withCredentials(config, profile.name, { ...profile, [key]: config.profiles[profile.name][key] });

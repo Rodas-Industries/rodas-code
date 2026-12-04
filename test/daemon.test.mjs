@@ -29,6 +29,18 @@ test('daemon startup is authenticated, discoverable and restartable', async t =>
   await manageDaemon('restart'); assert.notEqual((await discoverDaemon()).token, info.token);
 });
 
+for (const [protocol, identity, agent] of [['responses', 'codex', /^codex_cli_rs\//], ['messages', 'claude-code', /^claude-cli\//]]) test('daemon sends the selected ' + identity + ' identity without changing the native protocol', async t => {
+  const cwd = await environment(t); let seen = 0;
+  const baseUrl = await server(t, (req, res) => {
+    seen++; assert.match(req.headers['user-agent'], agent); assert.ok(req.url.endsWith('/' + protocol));
+    if (identity === 'codex') assert.equal(req.headers.originator, 'codex_cli_rs');
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer(protocol)));
+  });
+  const profile = { name: 'fixture', model: 'fixture', protocol, clientIdentity: identity, baseUrl, authMode: 'none' }, session = newSession(profile, cwd);
+  await new DaemonTask({ profile, session, cwd, prompt: 'Hello', maxSteps: 3, noTools: true }).run();
+  assert.equal(seen, 1); assert.equal(session.history.at(-1).text, 'Done ✓');
+});
+
 test('thinking and activity survive detach and reconnect without replaying the provider request', async t => {
   const cwd = await environment(t); let response, requests = 0; const firstThoughts = [], phases = [];
   const baseUrl = await server(t, (req, res) => {

@@ -9,7 +9,7 @@ async function cachedDiscovery(profile, { discover, signal, refresh, now }) {
   signal?.throwIfAborted();
   let cache = discoveryCaches.get(discover);
   if (!cache) { cache = new Map(); discoveryCaches.set(discover, cache); }
-  const key = createHash('sha256').update(JSON.stringify({ home: dataDir(), name: profile.name, baseUrl: profile.baseUrl, protocol: profile.protocol, headers: profile.headers, credentials: credentialCandidates(profile) })).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify({ home: dataDir(), name: profile.name, baseUrl: profile.baseUrl, protocol: profile.protocol, clientIdentity: profile.clientIdentity, userAgent: profile.userAgent, headers: profile.headers, credentials: credentialCandidates(profile) })).digest('hex');
   const entry = cache.get(key);
   if (!refresh && entry && now >= entry.time && now - entry.time < MODEL_CACHE_TTL) return structuredClone(entry.models);
   const models = await discover(profile, { signal });

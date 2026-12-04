@@ -150,6 +150,24 @@ test('reasoning follows each provider and model through switches while conversat
   assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
 });
 
+test('client identity changes apply to the next request without changing protocol or conversation history', async t => {
+  const { cwd, config } = await environment(t), seen = [];
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    seen.push({ agent: req.headers['user-agent'], originator: req.headers.originator, body, path: req.url });
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses')));
+  }); await saveConfig(config);
+  const ui = script(['/config set clientIdentity codex', '/status', 'First', '/config set clientIdentity rodas', 'Second', '/exit']);
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.equal(seen.length, 2); assert.match(seen[0].agent, /^codex_cli_rs\//); assert.equal(seen[0].originator, 'codex_cli_rs');
+  assert.match(seen[1].agent, /^rodas-cli\//); assert.equal(seen[1].originator, undefined);
+  assert.ok(seen.every(item => item.path.endsWith('/responses')));
+  assert.ok(JSON.stringify(seen[1].body).includes('First')); assert.ok(JSON.stringify(seen[1].body).includes('Second'));
+  assert.ok(!JSON.stringify(seen.map(item => item.body)).includes('clientIdentity'));
+  assert.equal((await loadConfig()).profiles.alpha.clientIdentity, 'rodas');
+  assert.ok(ui.logs.some(line => line.includes('Client identity: codex')));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+
 test('instant /exit saves an empty resumable conversation and prints its reconnect command', async t => {
   const { cwd, config } = await environment(t), ui = script(['/exit']); let clears = 0; ui.clearScreen = () => clears++;
   const result = await main(['--cwd', cwd], { ui });

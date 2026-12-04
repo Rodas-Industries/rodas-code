@@ -94,7 +94,9 @@ export function commandCompletions(line, { providers = [], models = [], reasonin
     const action = query.split(' ')[0]; values = keys.map(key => ({ value: `${action} ${key}` }));
   }
   if (name === '/config') {
-    values = ['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude'].map(key => ({ value: `set ${key} ` }));
+    values = ['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
+    if (query.startsWith('set clientIdentity ')) values = ['auto', 'rodas', 'codex', 'claude-code'].map(value => ({ value: 'set clientIdentity ' + value }));
+    if (query.startsWith('set userAgent ')) values = [{ value: 'set userAgent default', description: 'Restore the identity preset user agent' }];
   }
   const needle = query.trim().toLowerCase();
   return values.filter(item => `${item.value} ${item.label || ''} ${item.description || ''}`.toLowerCase().includes(needle))
