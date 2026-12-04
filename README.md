@@ -217,7 +217,11 @@ rodas config set maxTokens 16384
 rodas config set reasoning high
 ~~~
 
-Reasoning effort applies to Responses, Chat Completions, and Gemini; supported values vary by model. Signed Anthropic thinking blocks received from the API are preserved in subsequent requests; the CLI currently uses the provider's default thinking controls for Messages.
+Use `/reasoning` for an arrow-key menu tailored to the current model. Choices are saved separately for each provider/model pair and restored when you switch back. The built-in catalog includes model-specific levels such as `xhigh` and `max`, including `max` for `claude-fable-5-2`. Advertised provider capabilities override the catalog because a router or translated route can restrict the underlying model's supported controls.
+
+`/reasoning status` shows the active setting, supported levels, and capability source. `/reasoning models` lists the built-in catalog. For a private model alias or a provider with different capabilities, use `/reasoning configure` to select its supported levels and, for Messages, adaptive or budget-based thinking. `/reasoning reset` removes that model's custom settings. Unknown Messages models use provider defaults until configured; other unknown models offer unverified low/medium/high defaults.
+
+`/reasoning default` omits reasoning controls; `off` is a compatibility alias for default. `none` explicitly disables reasoning only where supported. Native Messages uses adaptive thinking with `output_config.effort` on modern models and thinking token budgets on older models. Responses, Chat Completions, and Gemini use their own native fields. Signed thinking blocks remain available for subsequent requests. `rodas config set reasoning high` remains a provider-wide fallback; an explicit per-model choice takes precedence.
 
 Override a profile for one run:
 
@@ -300,6 +304,12 @@ A conversation lease blocks a second Rodas process from editing the same session
 ## Appearance
 
 Use /theme to choose aurora, slate, ember, or plain. The setting persists across launches. Plain and NO_COLOR disable ANSI colors. Completed responses preserve their full text; live previews stay compact and Ctrl+T opens the full transcript. Plans and background agents appear above the running composer when space permits.
+
+The Rodas response heading and composer animate immediately while waiting for the provider, including before the first token arrives. Activity changes from waiting to thinking, writing the response, preparing tools, or running a tool as those events arrive. The elapsed timer keeps running during provider delays.
+
+Use /thinking to toggle thinking previews, or /thinking on, /thinking off, and /thinking status. This preference is saved across launches and can be changed while a task runs. Thinking appears as a compact live preview when the provider returns readable reasoning or a summary. The preview disappears as soon as answer text starts and is never printed into the final answer. Ctrl+T can show the thinking in the expanded transcript when viewing thinking is enabled. Encrypted reasoning, redacted blocks, and signatures are preserved for native follow-up requests but never displayed. Turning the preview off changes only visibility; /reasoning controls supported models' reasoning effort.
+
+Thinking events are supported for Anthropic Messages, Responses, compatible Chat Completions providers that return reasoning_content or reasoning, and both native Gemini protocols. Responses requests with a configured reasoning effort request an automatic reasoning summary. Gemini Interactions requests automatic thought summaries, and generateContent requests thoughts when a native thinking configuration is set. A provider that exposes no readable thinking still gets the animated waiting indicator. Daemon reconnects restore the current activity and available thinking preview without starting another generation.
 
 Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.0 header and a composer at the bottom. Page Up / Page Down scroll conversation output; End returns to the latest output when scrolled. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
 
@@ -447,7 +457,8 @@ Resume requires the same workspace, profile, protocol, and model. The interactiv
 | `/provider [name]` | Open the provider picker or select directly; aliases `/profile`, `/providers` |
 | `/permissions [mode]` | Open the permissions picker or select directly; alias `/mode` |
 | `/config [set <key> <value>]` | Inspect or update the selected provider's settings |
-| `/reasoning [off|low|medium|high]` | Set effort for supported Responses/Chat models; `off` uses the provider default |
+| `/reasoning [level]` | Pick model-specific effort, including `xhigh` or `max` where supported; `default` omits controls |
+| `/reasoning status`, `models`, `configure`, `reset` | Inspect capabilities, list known models, or customize the current model |
 | `/tools [on|off]` | Inspect or toggle workspace tools |
 | `/mcp [action]` | Set up, authenticate, test, enable, disable, or remove MCP servers |
 | `/status` | Show session, token totals, workspace, and endpoint |

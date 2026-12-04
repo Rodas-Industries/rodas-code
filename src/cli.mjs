@@ -25,6 +25,8 @@ import { THEMES, workSummary } from './presentation.mjs';
 import { SessionLeases } from './session-lock.mjs';
 import { QUESTION_TOOL } from './questions.mjs';
 import { taskMode, effectivePermission, validateTaskMode } from './task-mode.mjs';
+import { reasoningCapabilities } from './reasoning-config.mjs';
+import { manageReasoning } from './reasoning-ui.mjs';
 import { DaemonTask, manageDaemon, activeTasks, findActiveTask, stopTask } from './daemon-client.mjs';
 
 const HELP = `
@@ -210,6 +212,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   const persistSession = state => activeRemote ? activeRemote.updateState(state) : leases.held.has(state.id) ? saveSession(state) : Promise.reject(new Error('Conversation is still owned by the daemon. Reconnect before saving changes.'));
   const config = await loadConfig();
   ui.theme = Object.hasOwn(THEMES, config.uiTheme || '') ? config.uiTheme : 'aurora';
+  ui.showThinking = config.showThinking !== false;
   if (command === 'setup') return setup(config, ui, { flags });
   if (command === 'keys') return manageKeys(config, flags.profile || config.activeProfile, args, ui);
   if (command === 'config') { const name = flags.profile || config.activeProfile; editConfig(config, args, name); await saveConfig(config); ui.info(`Updated ${name}.${args[1]}`); return; }
@@ -313,7 +316,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   if (interactive) await refreshSessions();
   ui.complete = line => commandCompletions(line, {
     providers: Object.entries(config.profiles).map(([value, data]) => ({ value, description: data.protocol + ' · ' + (data.model || 'no model') })),
-    models: modelCatalog, keys: savedKeys(config, profile.name).map(key => key.name),
+    models: modelCatalog, reasoningLevels: reasoningCapabilities(profile, modelCatalog.find(model => model.provider === profile.name && model.id === profile.model)).levels, keys: savedKeys(config, profile.name).map(key => key.name),
     mcpServers, skills: [...skills.entries.values()],
     sessions: sessionCatalog.filter(item => item.profile === profile.name && item.model === profile.model && item.protocol === profile.protocol),
   });
@@ -366,10 +369,20 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
     if (remote) { activeTask = remote; await execute(undefined); }
   };
   const emit = event => { if (flags.json) process.stdout.write(JSON.stringify(event) + '\n'); };
+  const toggleThinking = async value => {
+    if (value && !['on', 'off', 'status'].includes(value)) throw new Error('Use /thinking, /thinking on, /thinking off, or /thinking status.');
+    if (value !== 'status') {
+      ui.showThinking = value === 'on' || !value && ui.showThinking === false;
+      config.showThinking = ui.showThinking; await saveConfig(config);
+      ui.taskInput?.controls?.schedule(); ui.screen?.schedule();
+    }
+    return 'Thinking preview: ' + (ui.showThinking ? 'on' : 'off') + '. Shown when the provider supplies it; cleared when answer text starts. /reasoning controls model effort.';
+  };
   const liveCommand = async (name, parts, controller) => {
     const value = parts.join(' '); let text;
     if (name === '/exit') { if (!activeRemote) throw new Error('Background tasks are unavailable in this embedded UI. Use Esc to stop.'); await activeRemote.updateState(session); exitRequested = true; activeRemote.detach(); return; }
     if (name === '/stop') { controller.abort(new Error('Cancelled')); return; }
+    if (name === '/thinking') { const text = await toggleThinking(value); if (ui.detail) ui.detail(name, text); else ui.info(text); return; }
     if (name === '/subagents') text = await manageSubagents(value);
     else if (name === '/task-mode') { await changeTaskMode(value || undefined); text = 'Task mode: ' + taskMode(session).toUpperCase() + ' · saved · applies at the next tool boundary.'; }
     else if (name === '/plan') text = managePlan(session, value, { running: true });
@@ -428,6 +441,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       } });
       resetCancel();
       if (!flags.json) { ui.line(); ui.line(`  ${ui.c('36', '◆')} ${ui.c('1', 'Rodas')}`); }
+      if (!flags.json) ui.markResponse?.();
       emit({ type: 'turn.started', sessionId: session.id, model: profile.model });
       const options = {
         profile, session, prompt, cwd, mode, getMode: () => mode, waitPermissions: async () => { await permissionsJob; await taskModeJob; }, maxSteps, noTools: !toolsEnabled, signal: controller.signal, mcp, skills,
@@ -477,7 +491,9 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
           return !!result;
         },
         onPermissionStart: stopPermission, onPermissionEnd: resetCancel,
-        onStep: () => { if (!flags.json) { ui.beginResponse?.(); ui.startSpinner('Working'); } },
+        onStep: () => { if (!flags.json) { ui.beginResponse?.(); ui.startSpinner('Waiting for provider'); } },
+        onActivity: label => { emit({ type: 'response.activity', phase: label }); if (!flags.json) { if (ui.taskInput) ui.taskInput.activity?.(label); else if (label !== 'Writing response') { ui.stopSpinner(); ui.startSpinner(label); } } },
+        onThinking: text => { emit({ type: 'thinking.delta', text }); if (!flags.json) ui.thinkingText?.(text); },
         onText: text => {
           ui.stopSpinner(); emit({ type: 'text.delta', text });
           if (!flags.json) { if (interactive && ui.modelText) ui.modelText(text); else { textOutput.write(clean(text)); wrote = true; } }
@@ -486,6 +502,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
           ui.stopSpinner(); ui.finishResponse?.(); finishLine(); emit({ type: 'tool.started', name: call.name, id: call.id, arguments: call.arguments });
           if (!flags.json) {
             const external = mcp.tools.get(call.name);
+            ui.taskInput?.activity?.('Running ' + call.name);
             ui.tool(external ? `${external.server} / ${external.original}` : call.name, call.arguments.path || call.arguments.command || '');
           }
         },
@@ -566,6 +583,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
     const [enteredName, ...parts] = text.split(/\s+/); const name = canonicalCommand(enteredName), value = parts.join(' ');
     try {
       if (name === '/exit') { await keepSession(); break; }
+      else if (name === '/thinking') ui.info(await toggleThinking(value));
       else if (name === '/goal') { if (!toolsEnabled && value && !['status', 'pause', 'clear'].includes(value)) throw new Error('Goals require tools. Use /tools on first.'); const result = manageGoal(session, text.slice(enteredName.length).trim()); await persistSession(session); ui.info(result.text); if (result.run) await execute(result.prompt); }
       else if (name === '/hooks') ui.info(await manageHooks(text.slice(enteredName.length).trim()));
       else if (name === '/theme') {
@@ -695,12 +713,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       }
       else if (name === '/mcp') { await mcp.close(); try { await manageMcp(splitCommand(value), ui, { cwd }); } finally { await refreshMcpCatalog(); } }
       else if (name === '/reasoning') {
-        const chosen = value || (typeof ui.select === 'function' ? await ui.select('Reasoning effort', ['off', 'low', 'medium', 'high'].map(value => ({ value, label: value, description: value === 'off' ? 'Use the provider default' : 'Requires model support' })), { initial: profile.reasoning || 'off' }) : null);
-        if (!chosen) continue;
-        if (!['off', 'low', 'medium', 'high'].includes(chosen)) throw new Error('Use off, low, medium, or high.');
-        if (profile.protocol === 'messages') throw new Error('Messages thinking controls vary by model; this shortcut supports Responses, Chat Completions, and Gemini.');
-        profile = { ...profile, reasoning: chosen === 'off' ? undefined : chosen };
-        config.profiles[profile.name].reasoning = profile.reasoning; await saveConfig(config); ui.info(`Reasoning effort: ${chosen}`);
+        profile = await manageReasoning(config, profile, ui, value, modelCatalog.find(model => model.provider === profile.name && model.id === profile.model));
       }
       else if (name === '/config') {
         if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude']) ui.info(`${key}: ${profile[key] ?? 'default'}`); }

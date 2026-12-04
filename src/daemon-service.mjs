@@ -15,11 +15,11 @@ import { daemonPath, DAEMON_PROTOCOL, DAEMON_CAPABILITIES } from './daemon-clien
 const daemonLeaseId = '00000000-0000-4000-8000-000000000009';
 const leases = new SessionLeases(), tasks = new Map(), token = randomBytes(32).toString('hex');
 const startingTasks = new Set();
-const callbacks = ['onText', 'onTool', 'onResult', 'onDiagnostics', 'onPermissionStart', 'onPermissionEnd', 'onStep', 'onMcpStatus', 'onCompact', 'onContext', 'onSteering', 'onSkill', 'onHook', 'onGoal', 'onPlan', 'onSubagent'];
+const callbacks = ['onText', 'onThinking', 'onActivity', 'onTool', 'onResult', 'onDiagnostics', 'onPermissionStart', 'onPermissionEnd', 'onStep', 'onMcpStatus', 'onCompact', 'onContext', 'onSteering', 'onSkill', 'onHook', 'onGoal', 'onPlan', 'onSubagent'];
 let stopping = false, server;
 const active = task => ['running', 'waiting'].includes(task.status);
 const summary = task => ({ id: task.session.id, cwd: task.cwd, title: task.session.title || task.session.history.find(turn => turn.role === 'user')?.text?.slice(0, 70) || 'Rodas task', status: task.status, startedAt: task.startedAt, waiting: task.requests.size });
-const state = task => ({ session: task.session, seq: task.seq, liveText: task.liveText || '', status: task.status, requests: [...task.requests.values()].map(item => item.request) });
+const state = task => ({ session: task.session, seq: task.seq, liveText: task.liveText || '', liveThinking: task.liveThinking || '', liveActivity: task.liveActivity || 'Waiting for provider', status: task.status, requests: [...task.requests.values()].map(item => item.request) });
 function publish(task, name, args) {
   const event = { seq: ++task.seq, name, args }, text = JSON.stringify(event) + '\n';
   task.events.push({ seq: event.seq, text }); task.eventBytes += Buffer.byteLength(text);
@@ -36,13 +36,15 @@ function ask(task, kind, args) {
 }
 async function runTask(task, options) {
   const mcp = new McpHub({ cwd: task.cwd }); let answer, failure;
-  const persist = async session => { await saveSession(session); if (session.history.at(-1)?.role === 'assistant') task.liveText = ''; publish(task, 'state', [structuredClone(session)]); };
+  const persist = async session => { await saveSession(session); if (session.history.at(-1)?.role === 'assistant') { task.liveText = ''; task.liveThinking = ''; } publish(task, 'state', [structuredClone(session)]); };
   try {
     let prompt = options.prompt;
     do {
       const callbacksForTask = Object.fromEntries(callbacks.map(name => [name, (...args) => publish(task, name, args)]));
-      callbacksForTask.onText = text => { task.liveText = (task.liveText || '') + text; publish(task, 'onText', [text]); };
-      callbacksForTask.onStep = step => { task.liveText = ''; publish(task, 'onStep', [step]); };
+      callbacksForTask.onText = text => { task.liveThinking = ''; task.liveText = (task.liveText || '') + text; publish(task, 'onText', [text]); };
+      callbacksForTask.onThinking = text => { if (!task.liveText) task.liveThinking = ((task.liveThinking || '') + text).slice(-12000); publish(task, 'onThinking', [text]); };
+      callbacksForTask.onActivity = label => { task.liveActivity = label; publish(task, 'onActivity', [label]); };
+      callbacksForTask.onStep = step => { task.liveText = ''; task.liveThinking = ''; task.liveActivity = 'Waiting for provider'; publish(task, 'onStep', [step]); };
       answer = await runAgent({ ...options, prompt, ...callbacksForTask, session: task.session, cwd: task.cwd, mcp, persist, getMode: () => task.session.permission || options.mode || 'ask', signal: task.controller.signal,
         onSubagentHub: hub => { task.hub = hub; },
         approve: (...args) => ask(task, 'approve', args), onAsk: question => ask(task, 'question', [question]),
@@ -137,7 +139,7 @@ async function start() {
         const after = Number(url.searchParams.get('after') || 0); if (!Number.isInteger(after) || after < 0) throw new Error('Invalid event cursor.');
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-cache' }); res.flushHeaders();
         if (task.events.length && after < task.events[0].seq - 1) {
-          res.write(JSON.stringify({ seq: task.seq, name: 'resync', args: [task.session, task.liveText || ''] }) + '\n');
+          res.write(JSON.stringify({ seq: task.seq, name: 'resync', args: [task.session, task.liveText || '', task.liveThinking || '', task.liveActivity || 'Waiting for provider'] }) + '\n');
           for (const pending of task.requests.values()) res.write(JSON.stringify({ name: 'request', args: [pending.request] }) + '\n');
           if (task.outcome) res.write(JSON.stringify({ name: 'done', args: [task.outcome] }) + '\n');
         } else {

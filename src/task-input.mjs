@@ -8,7 +8,7 @@ import { activityRows, formatDuration } from './presentation.mjs';
 export class TaskInput {
   constructor(ui, { controller, onSubmit, messages = () => [] }) {
     this.ui = ui; this.controller = controller; this.onSubmit = onSubmit; this.messages = messages;
-    this.draft = ui.draft || ''; ui.draft = ''; this.pending = ''; this.cards = []; this.response = ''; this.label = 'Working'; this.started = Date.now();
+    this.draft = ui.draft || ''; ui.draft = ''; this.pending = ''; this.cards = []; this.response = ''; this.reasoning = ''; this.label = 'Waiting for provider'; this.started = Date.now(); this.frame = 0;
     this.resume();
   }
   responseLabel() {
@@ -20,15 +20,21 @@ export class TaskInput {
     const started = run?.status === 'running' ? Date.parse(run.startedAt) : NaN;
     return formatDuration(Date.now() - (Number.isFinite(started) ? Math.min(this.started, started) : this.started));
   }
+  indicator() { return ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'][this.frame % 10]; }
   leadingLines({ available }) {
     if (!available) return [];
     const columns = Math.max(12, (this.ui.output.columns || 80) - 1);
     const lines = this.cards.slice(-3).flatMap(card => [this.ui.c('1;36', '  ◇ ' + clip(card.title, columns - 5)), ...card.lines.map(line => this.paintLine(line))]);
     const responseLines = wrapText(this.response, columns - 4, 4);
-    if (this.response) {
-      lines.push(this.ui.muted(clip('  ' + this.responseLabel(), columns)), ...responseLines.slice(0, 3).map(line => '    ' + line));
-      if (responseLines.length > 3) lines.push(this.ui.muted('    … more text · Ctrl+T to expand'));
+    lines.push(this.ui.c('36', '  ' + this.indicator()) + ' ' + this.ui.muted(clip(this.responseLabel() + ' · ' + (this.label || 'Writing response'), columns - 4)));
+    if (this.reasoning && !this.response && this.label === 'Thinking' && this.ui.showThinking !== false) {
+      const thoughts = wrapText(this.reasoning.slice(-2000), Math.max(8, columns - 4));
+      lines.push(this.ui.muted('    Thinking · Ctrl+T to expand'), ...thoughts.slice(-2).map(line => this.ui.muted('    ' + line)));
     }
+    if (this.response) {
+      lines.push(...responseLines.slice(0, 3).map(line => '    ' + line));
+      if (responseLines.length > 3) lines.push(this.ui.muted('    … more text · Ctrl+T to expand'));
+    } else if (!this.reasoning) lines.push(this.ui.muted(clip('    ' + (this.label === 'Waiting for provider' ? 'Waiting for the first token…' : (this.label || 'Working') + '…'), columns)));
     if (this.pending) lines.push(...wrapText(this.pending, columns).slice(-2));
     const queued = this.messages();
     const limit = Math.max(1, Math.min(3, (this.ui.viewportRows?.() ?? (this.ui.output.rows || 24)) - 10));
@@ -43,7 +49,7 @@ export class TaskInput {
   resume() {
     if (this.closed || this.controls || this.controller.signal.aborted) return;
     this.promise = compose(this.ui, {
-      initial: this.draft, echo: false,
+      initial: this.draft, echo: false, indicator: () => this.indicator(),
       complete: line => this.ui.runningComplete?.(line) || [],
       status: () => `${this.label || 'Responding'} · ${this.elapsedLabel()} · ${this.ui.status?.() || ''}`,
       hint: 'Enter steer · Tab queue · Shift+Tab mode · Ctrl+T transcript · Esc stop · /exit detach',
@@ -54,7 +60,7 @@ export class TaskInput {
     });
     const active = this.controls;
     this.promise.then(() => { if (this.controls === active && !this.closed) this.controller.abort(new Error('Input closed')); }, error => { this.failure = error; this.controller.abort(error); });
-    this.timer = setInterval(() => this.controls?.schedule(), 1000); this.timer.unref();
+    this.timer = setInterval(() => { this.frame++; this.controls?.schedule(); }, 100); this.timer.unref();
   }
   pause() {
     clearInterval(this.timer);
@@ -66,14 +72,16 @@ export class TaskInput {
   close() { this.closed = true; this.pause(); this.ui.draft = this.draft; if (this.ui.transcript) this.ui.transcript.expanded = false; if (this.ui.taskInput === this) this.ui.taskInput = undefined; }
   paintLine(line) { const text = clip(clean(line), Math.max(4, (this.ui.output.columns || 80) - 5)); return '    ' + (text.startsWith('+') ? this.ui.c('32', text) : text.startsWith('-') ? this.ui.c('31', text) : text.startsWith('@@') ? this.ui.c('36', text) : this.ui.muted(text)); }
   card(title, lines = []) { this.cards.push({ title: clean(title), lines }); if (this.cards.length > 6) this.cards.shift(); this.controls?.schedule(); }
-  modelText(text) { this.response += clean(text); this.ui.transcript?.append(text); this.controls?.schedule(); }
-  beginResponse() { this.finishResponse(); this.ui.transcript?.beginResponse(); }
+  modelText(text) { if (text) { this.reasoning = ''; this.activity('Writing response'); } this.response += clean(text); this.ui.transcript?.append(text); this.controls?.schedule(); }
+  beginResponse() { this.finishResponse(); this.reasoning = ''; this.ui.transcript?.beginResponse(); }
+  thinkingText(text) { if (!this.response) { this.reasoning = (this.reasoning + clean(text)).slice(-12000); this.activity('Thinking'); } this.ui.transcript?.appendThinking(text); this.controls?.schedule(); }
   finishResponse() {
     if (!this.response) return;
     const lines = wrapText(this.response, Math.max(8, (this.ui.output.columns || 80) - 6), 3);
     this.card('Response', [...lines.slice(0, 2), ...(lines.length > 2 ? ['… Ctrl+T to expand response'] : [])]); this.response = '';
   }
   flushSummary() {
+    this.reasoning = '';
     this.controls?.clear();
     const answer = this.response; this.response = '';
     const latest = this.cards.slice(-3);

@@ -28,6 +28,30 @@ test('daemon startup is authenticated, discoverable and restartable', async t =>
   assert.match(await manageDaemon('status'), /0 active/);
   await manageDaemon('restart'); assert.notEqual((await discoverDaemon()).token, info.token);
 });
+
+test('thinking and activity survive detach and reconnect without replaying the provider request', async t => {
+  const cwd = await environment(t); let response, requests = 0; const firstThoughts = [], phases = [];
+  const baseUrl = await server(t, (req, res) => {
+    requests++; response = res; res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(event('response.output_item.added', { item: { type: 'reasoning' } }));
+    res.write(event('response.reasoning_summary_text.delta', { delta: 'Inspect the files.' }));
+  });
+  const profile = { name: 'fixture', model: 'fixture', protocol: 'responses', baseUrl, authMode: 'none' }, session = newSession(profile, cwd);
+  const first = new DaemonTask({ profile, session, cwd, prompt: 'Inspect', maxSteps: 5, noTools: true, onThinking: text => firstThoughts.push(text), onActivity: phase => phases.push(phase) });
+  const run = first.run(); await waitFor(() => firstThoughts.length);
+  assert.deepEqual(firstThoughts, ['Inspect the files.']); assert.ok(phases.includes('Thinking'));
+  first.detach(); assert.equal((await run).detached, true);
+  const existing = await findActiveTask(session.id, cwd); assert.equal(existing.liveThinking, 'Inspect the files.'); assert.equal(existing.liveActivity, 'Thinking');
+  const restored = [], output = [], restoredPhases = [];
+  const second = new DaemonTask({ profile, session, cwd, maxSteps: 5, onThinking: text => restored.push(text), onText: text => output.push(text), onActivity: phase => restoredPhases.push(phase) }, { existing });
+  const resumed = second.run(); await waitFor(() => restored.length);
+  response.write(event('response.reasoning_summary_text.delta', { delta: ' Run tests.' }));
+  response.write(event('response.output_text.delta', { delta: 'Finished.' }));
+  const final = answer('responses', { text: 'Finished.' }); final.output.unshift({ type: 'reasoning', summary: [{ type: 'summary_text', text: 'Inspect the files. Run tests.' }], encrypted_content: 'opaque' });
+  response.end(event('response.completed', { response: final })); await resumed;
+  assert.equal(restored.join(''), 'Inspect the files. Run tests.'); assert.equal(output.join(''), 'Finished.'); assert.equal(requests, 1);
+  assert.ok(restoredPhases.includes('Writing response')); assert.equal(session.history.at(-1).native[0].encrypted_content, 'opaque');
+});
 test('upgrading an old daemon preserves active tasks and replaces it automatically once idle', async t => {
   await environment(t); let active = 1, stopped = false, shutdowns = 0;
   const baseUrl = await server(t, (req, res) => {

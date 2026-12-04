@@ -34,6 +34,62 @@ test('elapsed durations use readable minute and hour boundaries', () => {
   assert.equal(workSummary(438000, finished), 'Worked for 7m 18s · ' + localTime);
 });
 
+test('the response area animates immediately before the provider sends any text', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const term = terminal(t), task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
+  t.after(() => task.close());
+  const initial = clean(task.leadingLines({ available: 10 }).join('\n'));
+  assert.match(initial, /⠋ Assistant · Waiting for provider/); assert.match(initial, /Waiting for the first token/);
+  term.type('keep this draft'); const frame = task.frame;
+  t.mock.timers.tick(100); await paint();
+  assert.notEqual(task.frame, frame); assert.match(clean(term.text()), /⠙ Assistant · Waiting for provider/);
+  assert.equal(task.controls.value(), 'keep this draft');
+  task.pause(); const paused = task.frame; t.mock.timers.tick(1000); assert.equal(task.frame, paused);
+  task.resume(); t.mock.timers.tick(100); await paint(); assert.notEqual(task.frame, paused);
+  task.close(); const stopped = task.frame; t.mock.timers.tick(1000); assert.equal(task.frame, stopped);
+});
+
+test('thinking previews honor the live toggle and disappear when answer text starts', async t => {
+  const term = terminal(t), session = { id: 'thinking', history: [] }; term.ui.setTranscript(() => session);
+  const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} }); t.after(() => task.close());
+  term.ui.beginResponse(); term.ui.thinkingText('Inspect source files.\nCheck the tests.');
+  const leading = () => clean(task.leadingLines({ available: 12 }).join('\n'));
+  assert.match(leading(), /Thinking · Ctrl[+]T to expand/); assert.match(leading(), /Check the tests/);
+  term.ui.showThinking = false; task.controls.schedule(); await paint();
+  assert.ok(!leading().includes('Check the tests')); assert.ok(!term.ui.transcript.lines().join('\n').includes('Inspect source files'));
+  term.ui.showThinking = true; assert.match(leading(), /Check the tests/);
+  term.ui.modelText('Here is the answer.'); await paint();
+  assert.equal(task.reasoning, ''); assert.ok(!leading().includes('Check the tests')); assert.match(leading(), /Writing response/); assert.match(leading(), /Here is the answer/);
+  assert.match(term.ui.transcript.lines().join('\n'), /Inspect source files/);
+  const start = term.text().length; task.flushSummary(); task.close();
+  assert.ok(!clean(term.text().slice(start)).includes('Inspect source files')); assert.match(clean(term.text().slice(start)), /Here is the answer/);
+});
+
+test('the Rodas response heading animates in place and returns to a static heading after completion', async t => {
+  const term = terminal(t); term.ui.startScreen(); term.ui.line('  ◆ Rodas'); term.ui.markResponse();
+  const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
+  t.after(() => { task.close(); term.ui.closeScreen(); });
+  await paint(); await paint();
+  assert.match(JSON.parse(term.ui.screen.frame)[1].join('\n'), /⠋ Rodas · Waiting for provider/);
+  task.frame = 1; task.controls.schedule(); await paint(); await paint();
+  assert.match(JSON.parse(term.ui.screen.frame)[1].join('\n'), /⠙ Rodas · Waiting for provider/);
+  task.activity('Thinking'); await paint(); await paint();
+  assert.match(JSON.parse(term.ui.screen.frame)[1].join('\n'), /Rodas · Thinking/);
+  task.close(); term.ui.screen.schedule(); await paint();
+  assert.match(JSON.parse(term.ui.screen.frame)[1].join('\n'), /◆ Rodas/);
+  assert.ok(!JSON.parse(term.ui.screen.frame)[1].join('\n').includes('Rodas · Thinking'));
+  term.ui.closeScreen();
+});
+
+test('thinking previews remain bounded and reset between provider steps', t => {
+  const term = terminal(t), task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} }); t.after(() => task.close());
+  task.thinkingText('reason '.repeat(10000)); assert.equal(task.reasoning.length, 12000);
+  for (const available of [0, 1, 2, 4, 8]) assert.ok(task.leadingLines({ available }).length <= available);
+  task.beginResponse(); assert.equal(task.reasoning, '');
+  assert.ok(!task.leadingLines({ available: 10 }).join('\n').includes('reason reason'));
+  task.close();
+});
+
 test('live work timer formats minutes and retains elapsed time after reconnecting', async t => {
   const term = terminal(t), session = { history: [] }; term.ui.setTranscript(() => session);
   const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
@@ -41,7 +97,7 @@ test('live work timer formats minutes and retains elapsed time after reconnectin
   const now = Date.now(); t.mock.method(Date, 'now', () => now);
   task.started = now - 94000; task.controls.schedule(); await paint();
   assert.equal(task.elapsedLabel(), '1m 34s');
-  assert.match(clean(term.text()), /Working · 1m 34s/);
+  assert.match(clean(term.text()), /Waiting for provider · 1m 34s/);
   task.started = now; session.run = { status: 'running', startedAt: new Date(now - 438000).toISOString() };
   assert.equal(task.elapsedLabel(), '7m 18s');
   session.run.startedAt = 'invalid'; assert.equal(task.elapsedLabel(), '0s');

@@ -1,5 +1,7 @@
 import { endpoint, headers, credentialCandidates } from './config.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
+import { reasoningText } from './reasoning.mjs';
+import { reasoningSetting, messagesReasoning, reasoningMetadata, validateReasoningSelection } from './reasoning-config.mjs';
 import { isGemini, geminiEndpoint, buildGeminiRequest, normalizeGemini, normalizeInteractions, GeminiContentStream, GeminiInteractionStream } from './gemini.mjs';
 
 
@@ -50,6 +52,8 @@ export async function authenticatedFetch(profile, url, options, fetcher = fetch,
   }
 }
 export function buildRequest(profile, history, tools, system) {
+  validateReasoningSelection(profile);
+  profile = { ...profile, reasoning: reasoningSetting(profile) };
   if (isGemini(profile.protocol)) return buildGeminiRequest(profile, history, tools, system);
   const common = { model: profile.model, stream: true };
   if (profile.protocol === 'messages') {
@@ -60,11 +64,11 @@ export function buildRequest(profile, history, tools, system) {
       if (last?.role === message.role && Array.isArray(last.content) && Array.isArray(message.content)) last.content.push(...message.content);
       else messages.push(message);
     }
-    return { route: 'messages', body: { ...common, max_tokens: profile.maxTokens || 8192, system, messages, ...(tools.length ? { tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters })) } : {}) } };
+    return { route: 'messages', body: { ...common, max_tokens: profile.maxTokens || 8192, system, messages, ...messagesReasoning(profile), ...(tools.length ? { tools: tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters })) } : {}) } };
   }
   if (profile.protocol === 'responses') {
     const input = history.flatMap(turn => turn.role === 'user' ? [{ role: 'user', content: turn.text }] : turn.role === 'assistant' ? turn.native : [{ type: 'function_call_output', call_id: turn.callId, output: turn.text }]);
-    return { route: 'responses', body: { ...common, store: false, instructions: system, input, ...(profile.responsesInclude !== false ? { include: ['reasoning.encrypted_content'] } : {}), ...(profile.maxTokens ? { max_output_tokens: profile.maxTokens } : {}), ...(profile.reasoning ? { reasoning: { effort: profile.reasoning } } : {}), ...(tools.length ? { tools: tools.map(t => ({ type: 'function', ...t, strict: false })) } : {}) } };
+    return { route: 'responses', body: { ...common, store: false, instructions: system, input, ...(profile.responsesInclude !== false ? { include: ['reasoning.encrypted_content'] } : {}), ...(profile.maxTokens ? { max_output_tokens: profile.maxTokens } : {}), ...(profile.reasoning ? { reasoning: { effort: profile.reasoning, summary: 'auto' } } : {}), ...(tools.length ? { tools: tools.map(t => ({ type: 'function', ...t, strict: false })) } : {}) } };
   }
   const messages = [{ role: 'system', content: system }, ...history.map(turn => turn.role === 'user' ? { role: 'user', content: turn.text } : turn.role === 'assistant' ? turn.native : { role: 'tool', tool_call_id: turn.callId, content: turn.text })];
   return { route: 'chat/completions', body: { ...common, messages, stream_options: { include_usage: true }, ...(profile.maxTokens ? { max_completion_tokens: profile.maxTokens } : {}), ...(profile.reasoning ? { reasoning_effort: profile.reasoning } : {}), ...(tools.length ? { tools: tools.map(t => ({ type: 'function', function: t })) } : {}) } };
@@ -105,7 +109,14 @@ export function normalize(protocol, data, usage) {
   const message = choice.message;
   return { text: message.content || message.refusal || '', native: message, calls: (message.tool_calls || []).map(b => ({ id: b.id, name: b.function.name, arguments: parsedArguments(b.function.arguments, b.function.name) })), usage: usage || data.usage, truncated: choice.finish_reason === 'length' };
 }
-export async function complete({ profile, history, tools = [], system, signal, onText = () => {}, onDiagnostics = () => {}, fetcher = fetch }) {
+export async function complete({ profile, history, tools = [], system, signal, onText = () => {}, onThinking = () => {}, onActivity = () => {}, onDiagnostics = () => {}, fetcher = fetch }) {
+  let phase, thinkingSeen = false;
+  const activity = next => { if (phase !== next) { phase = next; onActivity(next); } };
+  const thought = text => { activity('Thinking'); if (typeof text === 'string' && text) { thinkingSeen = true; onThinking(text); } };
+  const output = onText;
+  onText = text => { if (text) { activity('Writing response'); output(text); } };
+  const finish = result => { if (!thinkingSeen) { const text = reasoningText(result.native); if (text) { if (phase === 'Writing response') onThinking(text); else thought(text); } } return result; };
+  activity('Waiting for provider');
   const request = buildRequest(profile, history, tools, system);
   const url = isGemini(profile.protocol) ? geminiEndpoint(profile.baseUrl, request.route) + (profile.protocol === 'gemini' ? '?alt=sse' : '') : endpoint(profile.baseUrl, request.route);
   const capabilityKey = JSON.stringify([url, profile.model]);
@@ -133,17 +144,17 @@ export async function complete({ profile, history, tools = [], system, signal, o
     if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
     if (profile.protocol === 'gemini' && !data.candidates?.[0]?.finishReason && !data.promptFeedback?.blockReason) throw new Error('Gemini returned an incomplete response without a finish reason.');
     if (profile.protocol === 'gemini-interactions' && !data.status) throw new Error('Gemini returned an interaction without a completion status.');
-    const result = normalize(profile.protocol, data); onText(result.text); return result;
+    const result = finish(normalize(profile.protocol, data)); onText(result.text); return result;
   }
   if (isGemini(profile.protocol)) {
-    const stream = profile.protocol === 'gemini' ? new GeminiContentStream(onText) : new GeminiInteractionStream(onText);
+    const stream = profile.protocol === 'gemini' ? new GeminiContentStream(onText, thought, activity) : new GeminiInteractionStream(onText, thought, activity);
     for await (const event of sse(response.body)) {
       if (event.data === '[DONE]') break;
       let data; try { data = JSON.parse(event.data); } catch { throw new Error('The Gemini API returned malformed streaming JSON.'); }
       if (data.error || data.event_type === 'error') throw new Error(data.error?.message || 'Gemini API stream failed.');
       stream.consume(data);
     }
-    return stream.result();
+    return finish(stream.result());
   }
   let done = false, usage, finishReason, responseData;
   const blocks = [], partial = new Map(), calls = new Map();
@@ -154,18 +165,26 @@ export async function complete({ profile, history, tools = [], system, signal, o
     if (data.error || data.type === 'error') throw new Error(data.error?.message || data.message || 'API stream failed.');
     if (profile.protocol === 'messages') {
       if (data.type === 'message_start') usage = data.message?.usage;
-      if (data.type === 'content_block_start') { blocks[data.index] = structuredClone(data.content_block); if (data.content_block.type === 'text' && data.content_block.text) onText(data.content_block.text); }
+      if (data.type === 'content_block_start') {
+        blocks[data.index] = structuredClone(data.content_block);
+        if (data.content_block.type === 'text' && data.content_block.text) onText(data.content_block.text);
+        if (['thinking', 'redacted_thinking'].includes(data.content_block.type)) thought(data.content_block.thinking || '');
+        if (data.content_block.type === 'tool_use') activity('Preparing tools');
+      }
       if (data.type === 'content_block_delta') {
         const block = blocks[data.index], delta = data.delta;
         if (!block) throw new Error('Received a delta for an unknown Anthropic block.');
         if (delta.type === 'text_delta') { block.text = (block.text || '') + delta.text; onText(delta.text); }
-        if (delta.type === 'input_json_delta') partial.set(data.index, (partial.get(data.index) || '') + delta.partial_json);
-        if (delta.type === 'thinking_delta') block.thinking = (block.thinking || '') + delta.thinking;
+        if (delta.type === 'input_json_delta') { activity('Preparing tools'); partial.set(data.index, (partial.get(data.index) || '') + delta.partial_json); }
+        if (delta.type === 'thinking_delta') { block.thinking = (block.thinking || '') + delta.thinking; thought(delta.thinking); }
         if (delta.type === 'signature_delta') block.signature = (block.signature || '') + delta.signature;
       }
       if (data.type === 'message_delta') { usage = { ...usage, ...data.usage }; finishReason = data.delta?.stop_reason; }
       if (data.type === 'message_stop') { done = true; break; }
     } else if (profile.protocol === 'responses') {
+      if (data.type === 'response.output_item.added' && data.item?.type === 'reasoning') activity('Thinking');
+      if (data.type === 'response.reasoning_summary_text.delta' || data.type === 'response.reasoning_text.delta') thought(data.delta);
+      if (data.type === 'response.function_call_arguments.delta' || data.type === 'response.output_item.added' && data.item?.type === 'function_call') activity('Preparing tools');
       if (data.type === 'response.output_text.delta' || data.type === 'response.refusal.delta') onText(data.delta);
       if (data.type === 'response.completed' || data.type === 'response.incomplete') { responseData = data.response; done = true; break; }
       if (data.type === 'response.failed') throw new Error(data.response?.error?.message || 'Response failed.');
@@ -177,8 +196,9 @@ export async function complete({ profile, history, tools = [], system, signal, o
       const delta = choice.delta || {};
       if (delta.content) { chat.content += delta.content; onText(delta.content); }
       if (delta.refusal) { chat.refusal = (chat.refusal || '') + delta.refusal; onText(delta.refusal); }
-      for (const key of ['reasoning_content', 'reasoning']) if (typeof delta[key] === 'string') chat[key] = (chat[key] || '') + delta[key];
+      for (const key of ['reasoning_content', 'reasoning']) if (typeof delta[key] === 'string') { chat[key] = (chat[key] || '') + delta[key]; thought(delta[key]); }
       for (const call of delta.tool_calls || []) {
+        activity('Preparing tools');
         const current = calls.get(call.index) || { id: '', type: 'function', function: { name: '', arguments: '' } };
         if (call.id) current.id = call.id;
         if (call.function?.name) current.function.name += call.function.name;
@@ -188,10 +208,10 @@ export async function complete({ profile, history, tools = [], system, signal, o
     }
   }
   if (!done) throw new Error('The API stream ended before completion. Partial output was not added to the conversation; retry the turn.');
-  if (profile.protocol === 'messages') { for (const [index, json] of partial) blocks[index].input = parsedArguments(json, blocks[index].name); return normalize('messages', { content: blocks.filter(Boolean), stop_reason: finishReason }, usage); }
-  if (profile.protocol === 'responses') { if (!responseData) throw new Error('Responses stream did not include a completed response.'); return normalize('responses', responseData); }
+  if (profile.protocol === 'messages') { for (const [index, json] of partial) blocks[index].input = parsedArguments(json, blocks[index].name); return finish(normalize('messages', { content: blocks.filter(Boolean), stop_reason: finishReason }, usage)); }
+  if (profile.protocol === 'responses') { if (!responseData) throw new Error('Responses stream did not include a completed response.'); return finish(normalize('responses', responseData)); }
   if (calls.size) chat.tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, value]) => value);
-  return normalize('chat-completions', { choices: [{ message: chat, finish_reason: finishReason }] }, usage);
+  return finish(normalize('chat-completions', { choices: [{ message: chat, finish_reason: finishReason }] }, usage));
 }
 export async function discoverModels(profile, { signal, fetcher = fetch } = {}) {
   const url = new URL(isGemini(profile.protocol) ? geminiEndpoint(profile.baseUrl, 'models') : endpoint(profile.baseUrl, 'models'));
@@ -205,9 +225,10 @@ export async function discoverModels(profile, { signal, fetcher = fetch } = {}) 
     for (const model of models) {
       if (isGemini(profile.protocol) && Array.isArray(model.supportedGenerationMethods) && !model.supportedGenerationMethods.some(method => ['generateContent', 'streamGenerateContent', 'interactions', 'createInteraction'].includes(method))) continue;
       let id = model.id || model.name;
+      const reasoningCapabilities = reasoningMetadata(model);
       if (typeof id === 'string') {
         if (isGemini(profile.protocol)) id = id.replace(/^models\//, '');
-        collected.set(id, { id, label: model.displayName || model.display_name || id, ownedBy: model.owned_by, ...(isGemini(profile.protocol) ? { inputTokenLimit: model.inputTokenLimit, outputTokenLimit: model.outputTokenLimit } : {}) });
+        collected.set(id, { id, label: model.displayName || model.display_name || id, ownedBy: model.owned_by, ...(reasoningCapabilities ? { reasoningCapabilities } : {}), ...(isGemini(profile.protocol) ? { inputTokenLimit: model.inputTokenLimit, outputTokenLimit: model.outputTokenLimit } : {}) });
       }
     }
     if (isGemini(profile.protocol)) {

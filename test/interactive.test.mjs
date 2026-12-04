@@ -92,6 +92,64 @@ test('new configurations use the hosted Rodas Router endpoint', () => {
   assert.equal(PRESETS.rodas.baseUrl, 'https://rodasrouter.xyz/v1');
   assert.equal(defaults().profiles.rodas.baseUrl, 'https://rodasrouter.xyz/v1');
 });
+
+test('/thinking toggles persist independently from provider reasoning settings', async t => {
+  const { cwd } = await environment(t), first = script(['/thinking status', '/thinking off', '/exit']);
+  await main(['--cwd', cwd], { ui: first });
+  assert.ok(first.logs.some(line => line.startsWith('Thinking preview: on')));
+  assert.equal((await loadConfig()).showThinking, false);
+  const second = script(['/thinking status', '/thinking', '/thinking invalid', '/exit']);
+  await main(['--cwd', cwd], { ui: second });
+  assert.ok(second.logs.some(line => line.startsWith('Thinking preview: off')));
+  assert.ok(second.logs.some(line => line.startsWith('Thinking preview: on')));
+  assert.ok(second.logs.some(line => line.startsWith('ERROR Use /thinking')));
+  const config = await loadConfig(); assert.equal(config.showThinking, true); assert.equal(config.profiles.alpha.reasoning, undefined);
+});
+
+test('/thinking works while a provider is running and never becomes a queued model message', async t => {
+  const { cwd, config } = await environment(t); let submit; const visible = [], phases = [], payloads = [];
+  const ui = script(['Answer a question', '/exit']);
+  ui.startTaskInput = options => { submit = options.onSubmit; return ui.taskInput = { resume() {}, pause() {}, activity: label => phases.push(label), close() { ui.taskInput = undefined; } }; };
+  ui.thinkingText = text => { visible.push([ui.showThinking, text]); submit('/thinking on', 'steer'); };
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    payloads.push(body); assert.equal(submit('/thinking off', 'steer'), true);
+    const final = answer('responses', { text: 'Finished' }); final.output.unshift({ type: 'reasoning', summary: [{ type: 'summary_text', text: 'Check facts' }] });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: ' + JSON.stringify({ type: 'response.reasoning_summary_text.delta', delta: 'Check facts' }) + '\n\n' + 'data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: 'Finished' }) + '\n\n' + 'data: ' + JSON.stringify({ type: 'response.completed', response: final }) + '\n\n');
+  }); await saveConfig(config);
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.deepEqual(visible, [[false, 'Check facts']]); assert.ok(phases.includes('Thinking')); assert.ok(phases.includes('Writing response'));
+  assert.equal((await loadConfig()).showThinking, true); assert.equal(payloads.length, 1); assert.ok(!JSON.stringify(payloads).includes('/thinking'));
+  const saved = await loadSession((await listSessions())[0].id, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.equal(saved.pendingMessages?.length || 0, 0); assert.deepEqual(saved.history.filter(turn => turn.role === 'user').map(turn => turn.text), ['Answer a question']);
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+test('reasoning follows each provider and model through switches while conversation history remains intact', async t => {
+  const { cwd, config } = await environment(t), payloads = [];
+  const baseUrl = await server(t, (req, res, body) => {
+    payloads.push(body); res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer(req.url.endsWith('/messages') ? 'messages' : 'responses', { text: 'Finished ' + payloads.length })));
+  });
+  config.profiles.alpha = { ...config.profiles.alpha, baseUrl, model: 'claude-fable-5-2' };
+  config.profiles.beta = { ...config.profiles.beta, baseUrl, model: 'claude-fable-5-2' };
+  await saveConfig(config);
+  const ui = script(['/reasoning max', 'First request', '/model alpha/gpt-5.2', '/reasoning high', 'Second request', '/model beta/claude-fable-5-2', 'Third request', '/model alpha/claude-fable-5-2', '/reasoning status', 'Fourth request', '/exit']);
+  await main(['--cwd', cwd, '--no-tools'], { ui });
+  assert.equal(payloads.length, 4);
+  assert.equal(payloads[0].reasoning.effort, 'max'); assert.equal(payloads[1].reasoning.effort, 'high');
+  assert.equal(payloads[2].thinking, undefined); assert.equal(payloads[2].output_config, undefined);
+  assert.equal(payloads[3].reasoning.effort, 'max');
+  const savedConfig = await loadConfig();
+  assert.equal(savedConfig.profiles.alpha.modelReasoning['claude-fable-5-2'].effort, 'max');
+  assert.equal(savedConfig.profiles.alpha.modelReasoning['gpt-5.2'].effort, 'high');
+  assert.equal(savedConfig.profiles.beta.modelReasoning, undefined);
+  const saved = await loadSession((await listSessions())[0].id, { ...savedConfig.profiles.alpha, name: 'alpha' }, cwd);
+  assert.deepEqual(saved.history.filter(turn => turn.role === 'user').map(turn => turn.text), ['First request', 'Second request', 'Third request', 'Fourth request']);
+  assert.equal(saved.history.filter(turn => turn.role === 'assistant').length, 4);
+  assert.ok(ui.logs.some(line => line.includes('alpha / claude-fable-5-2') && line.includes('reasoning max')));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+
 test('instant /exit saves an empty resumable conversation and prints its reconnect command', async t => {
   const { cwd, config } = await environment(t), ui = script(['/exit']); let clears = 0; ui.clearScreen = () => clears++;
   const result = await main(['--cwd', cwd], { ui });
@@ -355,7 +413,7 @@ test('interactive provider, permission and key menus switch the correct settings
   const ui = script(['/key', '/permissions', '/provider', '/provider alpha', '/config set maxTokens 4096', '/reasoning high', '/tools off', '/tools', '/config', '/usage', '/context', '/status', '/help', '/exit'], ['backup', 'read-only', 'beta']);
   await main(['--cwd', cwd], { ui });
   assert.equal(ui.selections.length, 3); assert.equal(ui.selections[0].options.initial, 'primary');
-  const saved = await loadConfig(); assert.equal(saved.profiles.alpha.activeKey, 'backup'); assert.equal(saved.profiles.alpha.maxTokens, 4096); assert.equal(saved.profiles.alpha.reasoning, 'high');
+  const saved = await loadConfig(); assert.equal(saved.profiles.alpha.activeKey, 'backup'); assert.equal(saved.profiles.alpha.maxTokens, 4096); assert.equal(saved.profiles.alpha.modelReasoning.shared.effort, 'high');
   assert.equal(saved.profiles.beta.maxTokens, undefined); assert.equal(ui.logs.some(line => line.startsWith('ERROR')), false, ui.logs.join('\n'));
   assert.ok(!JSON.stringify(ui.logs).includes('secret-primary')); assert.ok(!JSON.stringify(ui.selections).includes('secret-backup'));
   assert.deepEqual(ui.complete('/key ba').map(item => item.value), ['/key backup']);

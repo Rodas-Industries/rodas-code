@@ -59,7 +59,7 @@ export function select(ui, title, choices, { initial, allowCustom = false, custo
   });
 }
 
-export function compose(ui, { complete = () => [], status = '', initial = '', masked = false, multiline = true, history = true, onSubmit, onEscape, onReady, leadingLines = () => [], hint, echo = true } = {}) {
+export function compose(ui, { complete = () => [], status = '', indicator = '●', initial = '', masked = false, multiline = true, history = true, onSubmit, onEscape, onReady, leadingLines = () => [], hint, echo = true } = {}) {
 
   const pastes = ui.pasteContents ||= [];
   const units = text => {
@@ -134,7 +134,7 @@ export function compose(ui, { complete = () => [], status = '', initial = '', ma
         suggestions.slice(start, start + size).forEach((item, index) => lines.push(itemLine(ui, item, start + index === selected, columns)));
         lines.push(ui.muted('  ↑↓ choose  Tab complete  Enter run  Esc dismiss  · ' + (selected + 1) + '/' + suggestions.length));
       } else {
-        lines.push('  ' + ui.c('36', '●') + ui.muted(' ' + (single(typeof status === 'function' ? status() : status) || 'Ready') + (pasted ? ' · pasting' : '')));
+        lines.push('  ' + ui.c('36', single(typeof indicator === 'function' ? indicator() : indicator)) + ui.muted(' ' + (single(typeof status === 'function' ? status() : status) || 'Ready') + (pasted ? ' · pasting' : '')));
         if (hint) lines.push(ui.muted('  ' + hint));
         else if (history && !value()) lines.push(ui.muted('  / commands   Shift+Tab plan/edit   PgUp/PgDn scroll'));
       }

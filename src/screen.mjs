@@ -18,14 +18,18 @@ export class TerminalScreen {
     const parts = (this.partial + safe).split('\n'); this.partial = parts.pop(); this.lines.push(...parts);
     this.cache = undefined; this.schedule();
   }
-  clear() { this.lines = []; this.partial = ''; this.offset = 0; this.cache = undefined; this.frame = undefined; this.schedule(); }
+  clear() { this.lines = []; this.partial = ''; this.offset = 0; this.activityLineIndex = undefined; this.cache = undefined; this.frame = undefined; this.schedule(); }
   setPrompt(prompt) { this.prompt = prompt; this.schedule(); }
   scrollBy(rows) { this.offset = Math.max(0, Math.min(this.maxOffset || 0, this.offset + rows)); this.schedule(); }
   schedule() { if (this.active && !this.scheduled) this.scheduled = setImmediate(() => { this.scheduled = undefined; this.draw(); }); }
   wrapped(columns) {
     if (this.cache?.columns === columns) return this.cache.lines;
-    const lines = [...this.lines, ...(this.partial ? [this.partial] : [])].flatMap(line => wrapStyled(line, columns));
-    this.cache = { columns, lines }; return lines;
+    const lines = []; let activityRow;
+    for (const [index, line] of [...this.lines, ...(this.partial ? [this.partial] : [])].entries()) {
+      if (index === this.activityLineIndex) activityRow = lines.length;
+      lines.push(...wrapStyled(line, columns));
+    }
+    this.cache = { columns, lines, activityRow }; return lines;
   }
   draw() {
     if (!this.active) return;
@@ -37,6 +41,8 @@ export class TerminalScreen {
     this.maxOffset = Math.max(0, content.length - Math.max(1, available)); this.offset = Math.min(this.offset, this.maxOffset);
     const end = Math.max(0, content.length - this.offset), start = Math.max(0, end - available);
     const body = available ? content.slice(start, end) : [];
+    const activityRow = this.cache?.activityRow, task = this.ui.taskInput;
+    if (task && activityRow !== undefined && activityRow >= start && activityRow < end && available) body[activityRow - start] = clip('  ' + this.ui.c('36', task.indicator()) + ' ' + this.ui.c('1', 'Rodas') + this.ui.muted(' · ' + (task.label || 'Writing response')), columns);
     while (body.length < available) body.push('');
     if (this.offset && header.length > 1) header[header.length - 1] = this.ui.muted(clip('  ↑ Earlier output · PgUp/PgDn · End latest', columns));
     const lines = [...header, ...body, ...promptLines].slice(0, rows);

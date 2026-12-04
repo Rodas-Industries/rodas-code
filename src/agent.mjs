@@ -32,7 +32,7 @@ export async function runAgent(options) {
   try { return await runTurn({ ...options, getMode, hub, mcp }); }
   finally { await hub.close({ cancel: true }); options.onSubagentHub?.(undefined); if (!options.mcp) await mcp.close(); }
 }
-async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps = 30, noTools = false, signal, approve, onText = () => {}, onTool = () => {}, onResult = () => {}, onDiagnostics, onPermissionStart, onPermissionEnd, onStep = () => {}, onMcpStatus, onCompact, onContext = () => {}, takeSteering = () => [], hasSteering = () => false, onSteering = () => {}, onSkill = () => {}, skills = new SkillLibrary({ cwd }), compactOnly = false, mcp, fetcher, hooks, onHook = () => {}, onGoal = () => {}, persist = saveSession, getMode, hub, onPlan = () => {}, waitPermissions = async () => {}, checkpointStore, onAsk }) {
+async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps = 30, noTools = false, signal, approve, onText = () => {}, onThinking, onActivity, onTool = () => {}, onResult = () => {}, onDiagnostics, onPermissionStart, onPermissionEnd, onStep = () => {}, onMcpStatus, onCompact, onContext = () => {}, takeSteering = () => [], hasSteering = () => false, onSteering = () => {}, onSkill = () => {}, skills = new SkillLibrary({ cwd }), compactOnly = false, mcp, fetcher, hooks, onHook = () => {}, onGoal = () => {}, persist = saveSession, getMode, hub, onPlan = () => {}, waitPermissions = async () => {}, checkpointStore, onAsk }) {
   await skills.discover(); await skills.restore(session); await skills.mentions(prompt, session, onSkill);
   validateGoal(session.goal);
   if (recoverSession(session)) await persist(session);
@@ -83,7 +83,7 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
       if (context.used > context.budget) throw new Error('The remaining context exceeds the input budget after compaction. Increase contextWindow, lower maxTokens, or use /new.');
       onStep(step);
       session.run.step = step + 1;
-      const answer = await complete({ profile, history: session.history, tools: definitions, system, signal, onText, onDiagnostics, fetcher });
+      const answer = await complete({ profile, history: session.history, tools: definitions, system, signal, onText, onThinking, onActivity, onDiagnostics, fetcher });
       if (answer.truncated) throw new Error('Model output reached its token limit. Increase maxTokens in your profile and retry. No tool calls from this response were executed.');
       if (!answer.text && !answer.calls.length) throw new Error('The model returned no text or tool calls. Try increasing maxTokens or use another model.');
       if (noTools && answer.calls.length) throw new Error('The model requested tools while tools are disabled.');

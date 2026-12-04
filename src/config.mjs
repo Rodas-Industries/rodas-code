@@ -2,6 +2,7 @@ import { readFile, mkdir, writeFile, rename, chmod, open, rm } from 'node:fs/pro
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { validateReasoningConfig } from './reasoning-config.mjs';
 
 export const VERSION = '0.9.0';
 export const PROTOCOLS = ['responses', 'messages', 'chat-completions', 'gemini-interactions', 'gemini'];
@@ -21,14 +22,28 @@ export async function readJson(path, fallback) {
   try { return JSON.parse(await readFile(path, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT' && fallback !== undefined) return fallback; throw new Error(`Cannot read ${path}: ${error instanceof SyntaxError ? 'invalid JSON' : error.message}`); }
 }
+const pendingJsonWrites = new Map();
 export async function atomicJson(path, data) {
+  const serialized = JSON.stringify(data, null, 2) + '\n';
+  const previous = pendingJsonWrites.get(path) || Promise.resolve();
+  const pending = previous.catch(() => {}).then(() => writeAtomicJson(path, serialized));
+  pendingJsonWrites.set(path, pending);
+  try { await pending; } finally { if (pendingJsonWrites.get(path) === pending) pendingJsonWrites.delete(path); }
+}
+async function writeAtomicJson(path, serialized) {
   const { dirname } = await import('node:path');
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, 'wx', 0o600);
-    try { await handle.writeFile(JSON.stringify(data, null, 2) + '\n'); await handle.sync(); } finally { await handle.close(); }
-    await rename(temporary, path);
+    try { await handle.writeFile(serialized); await handle.sync(); } finally { await handle.close(); }
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(temporary, path); break; }
+      catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 5) throw error;
+        await new Promise(resolve => setTimeout(resolve, 10 * 2 ** attempt));
+      }
+    }
   } finally { await rm(temporary, { force: true }); }
   if (process.platform !== 'win32') await chmod(path, 0o600);
 }
@@ -98,6 +113,7 @@ export function withRuntimeCredentials(profile, candidates) {
   return { ...profile, ignoreGlobalKey: true, apiKeyEnv: undefined, keyOverride: undefined, activeKey: candidates[0].name, [PROFILE_KEYS]: candidates.map(item => ({ name: item.name, value: item.key })) };
 }
 export function validateProfile(profile) {
+  validateReasoningConfig(profile);
   for (const key of ['enabledModels', 'knownModels']) if (profile[key] !== undefined && (!Array.isArray(profile[key]) || profile[key].some(id => typeof id !== 'string' || !id.trim()))) throw new Error(key + ' must be a list of model IDs.');
   if (!PROTOCOLS.includes(profile.protocol)) throw new Error(`Protocol must be ${PROTOCOLS.join(', ')}.`);
   let url;

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { reasoningSetting, reasoningCapabilities, validateReasoningSelection } from './reasoning-config.mjs';
 
 export const isGemini = protocol => protocol === 'gemini' || protocol === 'gemini-interactions';
 
@@ -51,10 +52,12 @@ export function normalizeInteractions(data) {
 }
 
 export function buildGeminiRequest(profile, history, tools, system) {
+  validateReasoningSelection(profile);
+  profile = { ...profile, reasoning: reasoningSetting(profile) };
   const interactions = profile.protocol === 'gemini-interactions';
   if (interactions) {
     const input = history.flatMap(turn => turn.role === 'user' ? [{ type: 'user_input', content: [{ type: 'text', text: turn.text }] }] : turn.role === 'assistant' ? turn.native : [{ type: 'function_result', call_id: turn.callId, ...(turn.name ? { name: turn.name } : {}), result: [{ type: 'text', text: turn.text }], ...(turn.isError ? { is_error: true } : {}) }]);
-    const generation = { ...(profile.maxTokens ? { max_output_tokens: profile.maxTokens } : {}), ...(profile.reasoning ? { thinking_level: profile.reasoning === 'off' ? 'minimal' : profile.reasoning } : {}) };
+    const generation = { thinking_summaries: 'auto', ...(profile.maxTokens ? { max_output_tokens: profile.maxTokens } : {}), ...(profile.reasoning ? { thinking_level: ['off', 'none'].includes(profile.reasoning) ? 'minimal' : profile.reasoning } : {}) };
     return { route: 'interactions', body: { model: profile.model?.replace(/^models\//, ''), stream: true, store: false, system_instruction: system, input, ...(Object.keys(generation).length ? { generation_config: generation } : {}), ...(tools.length ? { tools: tools.map(tool => ({ type: 'function', ...tool })) } : {}) } };
   }
   const contents = []; let pendingCalls = new Map();
@@ -77,17 +80,19 @@ export function buildGeminiRequest(profile, history, tools, system) {
     else contents.push({ role: 'user', parts: [part] });
   }
   const generation = { ...(profile.maxTokens ? { maxOutputTokens: profile.maxTokens } : {}) };
-  if (profile.thinkingBudget !== undefined) generation.thinkingConfig = { thinkingBudget: profile.thinkingBudget };
+  const perModel = profile.modelReasoning?.[profile.model]?.effort;
+  if (profile.thinkingBudget !== undefined && (!perModel || ['default', 'off'].includes(perModel))) generation.thinkingConfig = { thinkingBudget: profile.thinkingBudget };
   else if (profile.reasoning) {
-    if (/^gemini-2\.5(?:-|$)/.test(profile.model?.replace(/^models\//, ''))) {
-      generation.thinkingConfig = { thinkingBudget: ({ off: 0, minimal: 128, low: 1024, medium: 8192, high: 24576 })[profile.reasoning] };
-    } else generation.thinkingConfig = { thinkingLevel: profile.reasoning === 'off' ? 'minimal' : profile.reasoning };
+    if (reasoningCapabilities(profile).mode === 'budget') {
+      generation.thinkingConfig = { thinkingBudget: ({ off: 0, none: 0, minimal: 128, low: 1024, medium: 8192, high: 24576 })[profile.reasoning] };
+    } else generation.thinkingConfig = { thinkingLevel: ['off', 'none'].includes(profile.reasoning) ? 'minimal' : profile.reasoning };
   }
+  if (generation.thinkingConfig) generation.thinkingConfig.includeThoughts = true;
   return { route: 'models/' + encodeURIComponent((profile.model || '').replace(/^models\//, '')) + ':streamGenerateContent', body: { contents, ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}), ...(Object.keys(generation).length ? { generationConfig: generation } : {}), ...(tools.length ? { tools: [{ functionDeclarations: tools.map(tool => ({ name: tool.name, description: tool.description, parametersJsonSchema: tool.parameters })) }] } : {}) } };
 }
 
 export class GeminiContentStream {
-  constructor(onText) { this.onText = onText; this.parts = []; }
+  constructor(onText, onThinking = () => {}, onActivity = () => {}) { this.onText = onText; this.onThinking = onThinking; this.onActivity = onActivity; this.parts = []; }
   consume(data) {
     const blocked = data.promptFeedback?.blockReason;
     if (blocked && blocked !== 'BLOCK_REASON_UNSPECIFIED') throw new Error('Gemini blocked the prompt (' + blocked + '). No tools were executed.');
@@ -98,6 +103,8 @@ export class GeminiContentStream {
       if (this.finished) throw new Error('Gemini streamed content after its final candidate.');
       this.parts.push(structuredClone(part));
       if (!part.thought && typeof part.text === 'string') this.onText(part.text);
+      if (part.thought) this.onThinking(part.text || '');
+      if (part.functionCall) this.onActivity('Preparing tools');
     }
     if (candidate.finishReason) this.finished = true;
   }
@@ -108,7 +115,7 @@ export class GeminiContentStream {
 }
 
 export class GeminiInteractionStream {
-  constructor(onText) { this.onText = onText; this.steps = new Map(); this.partial = new Map(); this.closed = new Set(); }
+  constructor(onText, onThinking = () => {}, onActivity = () => {}) { this.onText = onText; this.onThinking = onThinking; this.onActivity = onActivity; this.steps = new Map(); this.partial = new Map(); this.closed = new Set(); }
   consume(data) {
     const type = data.event_type;
     if (type === 'interaction.failed' || type === 'interaction.cancelled') throw new Error(data.interaction?.error?.message || 'Gemini interaction failed.');
@@ -118,6 +125,8 @@ export class GeminiInteractionStream {
     if (type === 'step.start') {
       if (!data.step || this.steps.has(data.index)) throw new Error('Gemini returned a duplicate or invalid step.');
       const step = structuredClone(data.step); this.steps.set(data.index, step);
+      if (step.type === 'thought') { this.onActivity('Thinking'); for (const part of step.summary || []) this.onThinking(typeof part === 'string' ? part : part?.text || ''); }
+      if (step.type === 'function_call') this.onActivity('Preparing tools');
       if (step.type === 'model_output') { step.content ||= []; for (const part of step.content) if (part.type === 'text') this.onText(part.text || ''); }
       return;
     }
@@ -135,7 +144,7 @@ export class GeminiInteractionStream {
       if (typeof fragment !== 'string') throw new Error('Gemini returned invalid streamed function arguments.');
       this.partial.set(data.index, (this.partial.get(data.index) || '') + fragment);
     } else if (delta.type === 'thought_signature' && step.type === 'thought') step.signature = delta.signature;
-    else if (delta.type === 'thought_summary' && step.type === 'thought') { step.summary ||= []; step.summary.push(delta.content); }
+    else if (delta.type === 'thought_summary' && step.type === 'thought') { step.summary ||= []; step.summary.push(delta.content); this.onThinking(typeof delta.content === 'string' ? delta.content : delta.content?.text || ''); }
     else throw new Error('Unsupported Gemini streaming delta: ' + delta.type + '. No tools were executed.');
   }
   result() {

@@ -16,7 +16,7 @@ export const COMMANDS = [
   { name: '/subagents', args: '[allow [read-only|auto-edit]|deny|show <id>|cancel <id>]', description: 'Authorize delegation and inspect background agents', group: 'Configure', aliases: ['/agents'] },
   { name: '/skills', args: '[list|show|use|off|add] [name/path]', description: 'Browse, activate, or import SKILL.md workflows', group: 'Configure', aliases: [] },
   { name: '/config', args: '[set <key> <value>]', description: 'Inspect or update this provider’s settings', group: 'Configure', aliases: [] },
-  { name: '/reasoning', args: '[off|low|medium|high]', description: 'Set reasoning effort for supported models', group: 'Configure', aliases: [] },
+  { name: '/reasoning', args: '[level|status|models|configure|reset]', description: 'Choose model-specific reasoning, including xhigh and max where supported', group: 'Configure', aliases: [] },
   { name: '/tools', args: '[on|off]', description: 'Toggle workspace tools for this session', group: 'Configure', aliases: [] },
   { name: '/mcp', args: '[add|list|test|auth|env|enable|disable|remove]', description: 'Set up MCP servers and inspect their tools', group: 'Configure', aliases: [] },
   { name: '/new', args: '', description: 'Start fresh and keep the previous session saved', group: 'Session', aliases: [] },
@@ -45,13 +45,14 @@ export const COMMANDS = [
   { name: '/help', args: '', description: 'Browse available commands and keyboard shortcuts', group: 'Interface', aliases: [] },
   { name: '/clear', args: '', description: 'Clear the terminal display', group: 'Interface', aliases: [] },
   { name: '/theme', args: '[aurora|slate|ember|plain]', description: 'Choose and save terminal appearance', group: 'Interface', aliases: [] },
+  { name: '/thinking', args: '[on|off|status]', description: 'Toggle provider thinking previews, including while running', group: 'Interface', aliases: [] },
   { name: '/transcript', args: '', description: 'Toggle the full transcript (Ctrl+T)', group: 'Interface', aliases: [] },
   { name: '/stop', args: '', description: 'Stop the running task (Esc)', group: 'Interface', aliases: [] },
   { name: '/exit', args: '', description: 'Save and disconnect; daemon tasks keep running', group: 'Interface', aliases: ['/quit'] },
 ];
 export const canonicalCommand = name => COMMANDS.find(command => command.name === name || command.aliases.includes(name))?.name || name;
-export const RUNNING_COMMANDS = new Set(['/status', '/usage', '/context', '/queue', '/help', '/skills', '/transcript', '/stop', '/exit', '/goal', '/hooks', '/permissions', '/subagents', '/plan', '/checkpoints', '/task-mode']);
-export function commandCompletions(line, { providers = [], models = [], keys = [], sessions = [], mcpServers = [], skills = [], running = false } = {}) {
+export const RUNNING_COMMANDS = new Set(['/status', '/usage', '/context', '/queue', '/help', '/skills', '/transcript', '/thinking', '/stop', '/exit', '/goal', '/hooks', '/permissions', '/subagents', '/plan', '/checkpoints', '/task-mode']);
+export function commandCompletions(line, { providers = [], models = [], reasoningLevels = ['low', 'medium', 'high'], keys = [], sessions = [], mcpServers = [], skills = [], running = false } = {}) {
   if (!line.startsWith('/') || line.includes('\n')) return [];
   const split = line.indexOf(' ');
   if (split < 0) {
@@ -66,6 +67,7 @@ export function commandCompletions(line, { providers = [], models = [], keys = [
   if (name === '/models') values = [{ value: 'refresh', description: 'Refresh the 10-minute model cache now' }, { value: 'manage', description: 'Choose visible models for a provider' }, ...providers.map(provider => ({ value: 'manage ' + (provider.value || provider) }))];
   if (name === '/task-mode') values = ['plan', 'edit'].map(value => ({ value }));
   if (name === '/theme') values = ['aurora', 'slate', 'ember', 'plain'].map(value => ({ value }));
+  if (name === '/thinking') values = ['on', 'off', 'status'].map(value => ({ value }));
   if (name === '/subagents') values = ['allow', 'allow read-only', 'allow auto-edit', 'deny', 'show', 'cancel'].map(value => ({ value }));
   if (name === '/plan') values = (running ? ['show'] : ['show', 'clear']).map(value => ({ value }));
   if (name === '/goal') values = ['status', 'pause', 'resume', 'clear'].map(value => ({ value }));
@@ -78,7 +80,7 @@ export function commandCompletions(line, { providers = [], models = [], keys = [
   if (name === '/permissions') values = MODES.map(mode => ({ value: mode.value, description: mode.description }));
   if (name === '/key') values = keys.map(value => ({ value }));
   if (name === '/resume') values = [{ value: 'latest', description: 'Most recent compatible session' }, ...sessions.map(session => ({ value: session.id.slice(0, 8), description: session.title }))];
-  if (name === '/reasoning') values = ['off', 'low', 'medium', 'high'].map(value => ({ value }));
+  if (name === '/reasoning') values = ['default', ...reasoningLevels, 'status', 'models', 'configure', 'reset'].map(value => ({ value }));
   if (name === '/tools') values = ['on', 'off'].map(value => ({ value }));
   if (name === '/queue') values = ['send', 'clear', 'remove'].map(value => ({ value }));
   if (name === '/skills') values = (running ? ['list', 'show'] : ['list', 'show', 'use', 'off', 'add']).map(value => ({ value }));

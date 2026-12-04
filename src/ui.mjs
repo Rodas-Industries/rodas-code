@@ -49,7 +49,7 @@ export class UI {
   setTranscript(source) { this.sessionSource = source; this.transcript = new TranscriptPanel(this, source); }
   restoreConversation(session) {
     this.screen?.clear();
-    if (this.taskInput) { this.taskInput.response = ''; this.taskInput.pending = ''; this.taskInput.cards = []; }
+    if (this.taskInput) { this.taskInput.response = ''; this.taskInput.reasoning = ''; this.taskInput.pending = ''; this.taskInput.cards = []; }
     if (this.transcript) { this.transcript.resetResponse(); this.transcript.expanded = false; this.transcript.offset = null; }
     const history = visibleHistory(session);
     this.history = [...new Set(history.filter(turn => turn.role === 'user' && turn.text?.trim()).map(turn => turn.text).reverse())].slice(0, 100);
@@ -73,7 +73,9 @@ export class UI {
     if (history.length) this.info('Conversation restored · Ctrl+T for expanded tool output & file changes');
   }
   modelText(text) { if (this.taskInput) this.taskInput.modelText(text); else this.write(clean(text)); }
+  thinkingText(text) { if (this.taskInput) this.taskInput.thinkingText(text); else { this.transcript?.appendThinking(text); this.startSpinner('Thinking'); } }
   beginResponse() { this.taskInput?.beginResponse(); }
+  markResponse() { if (this.screen?.active) { this.screen.activityLineIndex = this.screen.lines.length - 1; this.screen.cache = undefined; this.screen.schedule(); } }
   finishResponse() { this.taskInput?.finishResponse(); }
   fileChange(change) {
     const title = `${change.path}  +${change.added} -${change.removed}`, lines = changePreview(change, 8);

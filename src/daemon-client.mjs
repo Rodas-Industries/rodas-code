@@ -6,7 +6,7 @@ import { dataDir, runtimeCredentials } from './config.mjs';
 import { loadSession } from './session.mjs';
 
 export const DAEMON_PROTOCOL = 1;
-export const DAEMON_CAPABILITIES = ['runtime-credentials', 'gemini'];
+export const DAEMON_CAPABILITIES = ['runtime-credentials', 'gemini', 'thinking-events'];
 export const daemonPath = () => join(dataDir(), 'daemon.json');
 const mutable = ['permission', 'taskMode', 'subagentPermission', 'goal', 'plan', 'skills', 'disabledSkills', 'pendingMessages'];
 export async function daemonRequest(info, route, body, { signal, timeout = 10000 } = {}) {
@@ -99,6 +99,8 @@ export class DaemonTask {
       if (Object.keys(fields).length) {
         const result = await (await daemonRequest(this.info, '/task/' + this.session.id + '/control', { action: 'patch', fields })).json(); this.apply(result.session);
       }
+      if (this.existing.liveActivity) this.options.onActivity?.(this.existing.liveActivity);
+      if (this.existing.liveThinking) this.options.onThinking?.(this.existing.liveThinking);
       if (this.existing.liveText) this.options.onText?.(this.existing.liveText);
     }
   }
@@ -127,7 +129,7 @@ export class DaemonTask {
   async event(event) {
     if (event.seq) this.seq = event.seq;
     if (event.name === 'state') { this.apply(event.args[0]); return; }
-    if (event.name === 'resync') { this.apply(event.args[0]); this.options.onResync?.(); if (event.args[1]) this.options.onText?.(event.args[1]); return; }
+    if (event.name === 'resync') { this.apply(event.args[0]); this.options.onResync?.(); if (event.args[3]) this.options.onActivity?.(event.args[3]); if (event.args[2]) this.options.onThinking?.(event.args[2]); if (event.args[1]) this.options.onText?.(event.args[1]); return; }
     if (event.name === 'done') { this.outcome = event.args[0]; return; }
     if (event.name === 'request') {
       const request = event.args[0]; if (this.responded.has(request.id) || this.detached) return;
