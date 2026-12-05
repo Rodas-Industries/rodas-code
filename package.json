@@ -1,48 +1,22 @@
 {
-  "name": "rodas-cli",
-  "version": "0.9.5",
-  "description": "A focused, protocol-native AI agent harness for your terminal.",
+  "name": "rodas-code",
+  "private": true,
+  "version": "0.9.6",
   "type": "module",
-  "bin": {
-    "rodas": "bin/rodas.mjs",
-    "rodas-cli": "bin/rodas.mjs",
-    "rodas-code": "bin/rodas.mjs"
-  },
-  "engines": {
-    "node": ">=22"
-  },
   "scripts": {
-    "start": "node bin/rodas.mjs",
-    "test": "node --test",
-    "check": "node scripts/check.mjs",
-    "registry": "node scripts/local-registry.mjs start",
-    "registry:setup": "node scripts/local-registry.mjs setup",
-    "registry:publish": "node scripts/local-registry.mjs publish",
-    "registry:status": "node scripts/local-registry.mjs status",
-    "registry:reset": "node scripts/local-registry.mjs reset",
-    "prepack": "npm run check && npm test"
-  },
-  "license": "MIT",
-  "files": [
-    "bin",
-    "src",
-    "skills",
-    "README.md",
-    "LICENSE"
-  ],
-  "keywords": [
-    "ai",
-    "agent",
-    "cli",
-    "anthropic",
-    "openai",
-    "gemini",
-    "rodas"
-  ],
-  "publishConfig": {
-    "access": "public"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2"
+    "setup": "npm --prefix cli ci --registry=https://registry.npmjs.org && npm --prefix desktop ci --registry=https://registry.npmjs.org",
+    "start": "npm --prefix desktop start",
+    "desktop": "npm --prefix desktop start",
+    "cli": "npm --prefix cli start --",
+    "check": "npm --prefix cli run check && npm --prefix desktop run check",
+    "test": "npm --prefix cli test && npm --prefix desktop test",
+    "build": "npm --prefix desktop run build",
+    "dist:desktop": "npm --prefix desktop run dist",
+    "pack:cli": "npm pack ./cli",
+    "registry": "npm --prefix cli run registry",
+    "registry:setup": "npm --prefix cli run registry:setup",
+    "registry:publish": "npm --prefix cli run registry:publish",
+    "registry:status": "npm --prefix cli run registry:status",
+    "registry:reset": "npm --prefix cli run registry:reset"
   }
 }

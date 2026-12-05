@@ -5,3 +5,6 @@ node_modules/
 coverage/
 *.tgz
 .artifacts/
+desktop/engine/
+desktop/dist/
+desktop/release/

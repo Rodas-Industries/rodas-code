@@ -1,0 +1,48 @@
+{
+  "name": "rodas-cli",
+  "version": "0.9.6",
+  "description": "A focused, protocol-native AI agent harness for your terminal.",
+  "type": "module",
+  "bin": {
+    "rodas": "bin/rodas.mjs",
+    "rodas-cli": "bin/rodas.mjs",
+    "rodas-code": "bin/rodas.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node bin/rodas.mjs",
+    "test": "node --test --test-concurrency=4",
+    "check": "node scripts/check.mjs",
+    "registry": "node scripts/local-registry.mjs start",
+    "registry:setup": "node scripts/local-registry.mjs setup",
+    "registry:publish": "node scripts/local-registry.mjs publish",
+    "registry:status": "node scripts/local-registry.mjs status",
+    "registry:reset": "node scripts/local-registry.mjs reset",
+    "prepack": "npm run check && npm test"
+  },
+  "license": "MIT",
+  "files": [
+    "bin",
+    "src",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "cli",
+    "anthropic",
+    "openai",
+    "gemini",
+    "rodas"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2"
+  }
+}

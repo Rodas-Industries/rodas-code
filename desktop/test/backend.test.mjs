@@ -1,0 +1,307 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DesktopBackend, publicSession } from '../electron/backend.mjs';
+import { KeyVault } from '../electron/vault.mjs';
+import { config, sessions, daemon, locks } from '../electron/engine.mjs';
+import { server, answer, event } from '../../cli/test/helpers.mjs';
+
+const waitFor = async predicate => {
+  const end = Date.now() + 20000;
+  while (Date.now() < end) { const result = await predicate(); if (result) return result; await new Promise(done => setTimeout(done, 25)); }
+  throw new Error('Timed out waiting for desktop state.');
+};
+const encryption = {
+  isEncryptionAvailable: () => true,
+  encryptString: value => Buffer.from(value).map(byte => byte ^ 173),
+  decryptString: value => Buffer.from(value).map(byte => byte ^ 173).toString(),
+};
+async function fixture(t, { baseUrl = 'http://127.0.0.1:1/v1', protocol = 'responses', confirm = async () => false } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'rodas-desktop-')), previous = process.env.RODAS_HOME;
+  process.env.RODAS_HOME = join(root, 'home');
+  const project = join(root, 'project'); await mkdir(project);
+  await config.saveConfig({ version: 1, activeProfile: 'fixture', profiles: { fixture: { label: 'Test provider', baseUrl, protocol, model: 'test-model', authMode: 'none' } }, maxSteps: 5 });
+  const vault = new KeyVault(join(root, 'keys.enc'), encryption);
+  const backend = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault, confirm });
+  await backend.initialize(); await backend.addProject(project);
+  t.after(async () => {
+    await backend.close(); await daemon.manageDaemon('stop').catch(() => {});
+    if (previous === undefined) delete process.env.RODAS_HOME; else process.env.RODAS_HOME = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  return { root, project, backend, vault };
+}
+test('state excludes native payloads and reconstructs uncompacted full history', () => {
+  const session = { id: 'test', history: [{ role: 'user', text: 'summary', compacted: true }, { role: 'assistant', text: 'answer', native: { private: 'opaque' } }], compactions: [{ history: [{ role: 'user', text: 'original' }] }] };
+  const view = publicSession(session);
+  assert.deepEqual(view.history.map(item => item.text), ['original', 'answer']);
+  assert.equal(view.history[1].native, undefined); assert.equal(view.compactions, 1);
+  assert.equal(view.permission, 'ask'); assert.equal(view.subagentPermission, 'disabled');
+});
+
+test('reply attribution survives compaction archives and does not guess for older sessions', () => {
+  const view = publicSession({ id: 'test', model: 'current-model', profile: 'current-provider', history: [{ role: 'assistant', text: 'Legacy answer' }, { role: 'assistant', text: 'Second answer', model: 'second-model', provider: 'second-provider', protocol: 'messages' }], compactions: [{ history: [{ role: 'assistant', text: 'First answer', model: 'first-model', provider: 'first-provider', protocol: 'responses' }] }] });
+  assert.equal(view.history[0].model, 'first-model'); assert.equal(view.history[0].provider, 'first-provider');
+  assert.equal(view.history[1].model, undefined); assert.equal(view.history[1].provider, undefined);
+  assert.equal(view.history[2].model, 'second-model'); assert.equal(view.history[2].provider, 'second-provider');
+});
+test('project selection and safe defaults persist across desktop restarts', async t => {
+  const { backend, root, vault, project } = await fixture(t);
+  await backend.dispatch('newSession'); const id = backend.session.id;
+  assert.equal(backend.view().session.permission, 'ask');
+  await backend.close();
+  const second = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => second.close());
+  await second.initialize();
+  assert.equal(second.project, project); assert.equal(second.session.id, id); assert.equal(second.view().session.taskMode, 'edit');
+});
+
+test('deleting the selected conversation requires confirmation and persists after restart', async t => {
+  let consent = false, confirmations = 0;
+  const { backend, root, vault, project } = await fixture(t, { confirm: async (title, text) => { confirmations++; assert.equal(title, 'Delete conversation'); assert.match(text, /Project files will be kept/); return consent; } });
+  await backend.dispatch('newSession'); const id = backend.session.id;
+  await writeFile(join(project, 'keep.txt'), 'Keep this project file');
+  await mkdir(join(config.dataDir(), 'checkpoints', id), { recursive: true });
+  await writeFile(join(config.dataDir(), 'checkpoints', id, 'snapshot.json'), '{}');
+  await backend.dispatch('deleteSession', { id });
+  assert.equal(backend.session.id, id); assert.equal(backend.view().sessions.length, 1);
+  consent = true; await backend.dispatch('deleteSession', { id });
+  assert.equal(confirmations, 2); assert.equal(backend.session, null); assert.equal(backend.view().sessions.length, 0);
+  await assert.rejects(readFile(join(config.dataDir(), 'sessions', id + '.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(config.dataDir(), 'checkpoints', id, 'snapshot.json')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(project, 'keep.txt'), 'utf8'), 'Keep this project file');
+  await backend.close();
+  const restored = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => restored.close());
+  await restored.initialize(); assert.equal(restored.session, undefined); assert.equal(restored.view().sessions.length, 0);
+});
+
+test('deleting another conversation preserves the selected one and refuses invalid or locked IDs', async t => {
+  const { backend } = await fixture(t, { confirm: async () => true });
+  await backend.dispatch('newSession'); const first = backend.session.id;
+  await backend.dispatch('newSession'); const second = backend.session.id;
+  const other = new locks.SessionLeases(); await other.acquire(first); t.after(() => other.close());
+  await assert.rejects(backend.dispatch('deleteSession', { id: first }), /already open/);
+  assert.equal(backend.session.id, second); assert.equal(backend.view().sessions.length, 2);
+  await other.close(); await backend.dispatch('deleteSession', { id: first });
+  assert.equal(backend.session.id, second); assert.deepEqual(backend.view().sessions.map(item => item.id), [second]);
+  await assert.rejects(backend.dispatch('deleteSession', { id: '../anything' }), /Invalid/);
+  await assert.rejects(backend.dispatch('deleteSession', { id: first }), /not found/);
+});
+
+test('deletion refuses active daemon tasks before asking for confirmation', async t => {
+  const { backend } = await fixture(t, { confirm: async () => assert.fail('Must stop first') });
+  await backend.dispatch('newSession'); const id = backend.session.id;
+  backend.api.daemon = { ...backend.api.daemon, findActiveTask: async () => ({ status: 'running' }) };
+  await assert.rejects(backend.dispatch('deleteSession', { id }), /Stop this conversation/);
+  assert.equal(backend.session.id, id); assert.equal(backend.view().sessions.length, 1);
+});
+
+test('reasoning is saved per provider and model without changing conversation history', async t => {
+  const { backend, root, vault } = await fixture(t);
+  await backend.dispatch('setReasoning', { effort: 'high' });
+  assert.equal(backend.view().reasoning.effort, 'high');
+  await backend.dispatch('newSession'); const id = backend.session.id;
+  backend.session.history.push({ role: 'user', text: 'Keep this conversation.' });
+  await sessions.saveSession(backend.session);
+  await backend.dispatch('switchModel', { provider: 'fixture', model: 'other-model' });
+  assert.equal(backend.view().reasoning.effort, 'default');
+  await backend.dispatch('setReasoning', { effort: 'low' });
+  await backend.dispatch('switchModel', { provider: 'fixture', model: 'test-model' });
+  assert.equal(backend.view().reasoning.effort, 'high');
+  assert.equal(backend.session.id, id); assert.equal(backend.session.history[0].text, 'Keep this conversation.');
+  await backend.dispatch('saveProvider', { name: 'second', baseUrl: 'https://example.com/v1', protocol: 'responses', model: 'test-model' });
+  await backend.dispatch('switchModel', { provider: 'second', model: 'test-model' });
+  assert.equal(backend.view().reasoning.effort, 'default');
+  await backend.dispatch('switchModel', { provider: 'fixture', model: 'test-model' });
+  await backend.close();
+  const restored = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => restored.close());
+  await restored.initialize();
+  assert.equal(restored.view().reasoning.effort, 'high');
+  assert.equal(restored.session.id, id); assert.equal(restored.session.history[0].text, 'Keep this conversation.');
+});
+
+test('discovered reasoning levels are enforced and sent through the native Responses request', async t => {
+  let payload;
+  const baseUrl = await server(t, (req, res, body) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.url === '/v1/models') res.end(JSON.stringify({ data: [{ id: 'test-model', supported_reasoning_efforts: ['low', 'max'] }] }));
+    else { payload = body; res.end(JSON.stringify(answer('responses', { text: 'Reasoned answer.' }))); }
+  });
+  const { backend } = await fixture(t, { baseUrl });
+  await backend.dispatch('models');
+  assert.deepEqual(backend.view().reasoning.levels, ['low', 'max']);
+  const before = await readFile(config.configPath(), 'utf8');
+  await assert.rejects(backend.dispatch('setReasoning', { effort: 'high' }), /Unsupported/);
+  assert.equal(await readFile(config.configPath(), 'utf8'), before);
+  await backend.dispatch('setReasoning', { effort: 'max' });
+  await backend.dispatch('send', { text: 'Think carefully.' });
+  await waitFor(() => backend.status === 'complete');
+  assert.equal(payload.reasoning.effort, 'max');
+  assert.equal(backend.view().reasoning.effort, 'max');
+  backend.status = 'running';
+  await assert.rejects(backend.dispatch('setReasoning', { effort: 'default' }), /current turn/);
+  backend.status = 'complete';
+});
+
+test('models explicitly without reasoning offer only the provider default', async t => {
+  const baseUrl = await server(t, (_req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ data: [{ id: 'test-model', reasoning: false }] })); });
+  const { backend } = await fixture(t, { baseUrl }); await backend.dispatch('models');
+  assert.deepEqual(backend.view().reasoning.levels, []);
+  await assert.rejects(backend.dispatch('setReasoning', { effort: 'low' }), /Unsupported/);
+  await backend.dispatch('setReasoning', { effort: 'default' });
+  assert.equal(backend.view().reasoning.effort, 'default');
+});
+test('unknown actions and malformed values fail before mutation', async t => {
+  const { backend } = await fixture(t); await backend.dispatch('newSession');
+  for (const action of ['eval', 'readFile', '__proto__', 'constructor']) await assert.rejects(backend.dispatch(action), /Unknown/);
+  await assert.rejects(backend.dispatch('send', { text: '' }), /message/);
+  await assert.rejects(backend.dispatch('send', { text: 'hello', timing: 'now' }), /timing/);
+  await assert.rejects(backend.dispatch('setPermission', { permission: 'god-mode' }), /permission/);
+  await assert.rejects(backend.dispatch('setMode', { mode: 'bypass' }), /mode/);
+  assert.equal(backend.session.permission, 'ask');
+});
+test('full access and subagents need explicit confirmation; Plan remains visible', async t => {
+  let allow = false, calls = 0;
+  const { backend } = await fixture(t, { confirm: async () => { calls++; return allow; } });
+  await backend.dispatch('newSession');
+  await backend.dispatch('setPermission', { permission: 'full-access' }); assert.equal(backend.session.permission, 'ask');
+  await backend.dispatch('setSubagents', { permission: 'auto-edit' }); assert.equal(backend.session.subagentPermission, 'disabled');
+  allow = true;
+  await backend.dispatch('setPermission', { permission: 'full-access' });
+  await backend.dispatch('setSubagents', { permission: 'read-only' });
+  await backend.dispatch('setMode', { mode: 'plan' });
+  assert.equal(calls, 4); assert.equal(backend.view().session.taskMode, 'plan');
+  const saved = JSON.parse(await readFile(join(config.dataDir(), 'sessions', backend.session.id + '.json'), 'utf8'));
+  assert.equal(saved.permission, 'full-access'); assert.equal(saved.subagentPermission, 'read-only'); assert.equal(saved.taskMode, 'plan');
+});
+test('provider setup saves multiple desktop keys encrypted without leaking them to config or views', async t => {
+  const { backend, root, vault } = await fixture(t);
+  const provider = { name: 'custom', label: 'My provider', baseUrl: 'https://example.com/v1', protocol: 'messages', model: 'model-a', makeDefault: true };
+  await backend.dispatch('saveProvider', { ...provider, keyName: 'work', apiKey: 'desktop-secret-one' });
+  await backend.dispatch('saveProvider', { ...provider, keyName: 'personal', apiKey: 'desktop-secret-two' });
+  const settings = backend.view(); const p = settings.providers.find(item => item.name === 'custom');
+  assert.deepEqual(p.keys, ['work', 'personal']); assert.equal(p.activeKey, 'personal'); assert.equal(settings.activeProfile, 'custom');
+  assert.equal(JSON.stringify(settings).includes('desktop-secret'), false);
+  assert.equal((await readFile(join(root, 'keys.enc'), 'utf8')).includes('desktop-secret'), false);
+  assert.equal((await readFile(config.configPath(), 'utf8')).includes('desktop-secret'), false);
+  assert.equal((await vault.entries()).custom.work, 'desktop-secret-one');
+  const loaded = await config.loadConfig(); assert.equal(config.savedKeys(loaded, 'custom').length, 0);
+});
+test('vault refuses unencrypted fallback and invalid key values', async t => {
+  const { root } = await fixture(t);
+  const disabled = new KeyVault(join(root, 'disabled.enc'), { ...encryption, isEncryptionAvailable: () => false });
+  await assert.rejects(disabled.save('fixture', 'name', 'secret'), /unavailable/);
+  const insecure = new KeyVault(join(root, 'insecure.enc'), { ...encryption, getSelectedStorageBackend: () => 'basic_text' });
+  await assert.rejects(insecure.save('fixture', 'name', 'secret'), /unavailable/);
+  const vault = new KeyVault(join(root, 'valid.enc'), encryption);
+  await assert.rejects(vault.save('fixture', 'name', 'has spaces'), /without whitespace/);
+});
+test('invalid provider profiles leave persisted configuration intact', async t => {
+  const { backend } = await fixture(t); const before = await readFile(config.configPath(), 'utf8');
+  for (const patch of [{ name: '__proto__' }, { baseUrl: 'file:///secret' }, { baseUrl: 'https://user:secret@example.com' }, { protocol: 'unknown' }]) {
+    await assert.rejects(backend.dispatch('saveProvider', { name: 'bad', label: 'Bad', baseUrl: 'https://example.com/v1', protocol: 'responses', model: 'test', ...patch }));
+  }
+  assert.equal(await readFile(config.configPath(), 'utf8'), before);
+});
+test('model visibility and protocol switching preserve the conversation ID and full history', async t => {
+  const { backend } = await fixture(t);
+  await backend.dispatch('newSession'); const id = backend.session.id;
+  backend.session.history.push({ role: 'user', text: 'Keep this prompt' }, { role: 'assistant', text: 'Keep this answer', native: answer('responses', { text: 'Keep this answer' }).output });
+  await sessions.saveSession(backend.session);
+  await backend.dispatch('saveProvider', { name: 'other', baseUrl: 'https://example.com/v1', protocol: 'messages', model: 'new-model', enabledModels: ['new-model'], knownModels: ['new-model', 'hidden'] });
+  await backend.dispatch('switchModel', { provider: 'other', model: 'new-model' });
+  assert.equal(backend.session.id, id); assert.equal(backend.session.protocol, 'messages');
+  assert.deepEqual(backend.view().session.history.map(item => item.text), ['Keep this prompt', 'Keep this answer']);
+  assert.deepEqual((await config.loadConfig()).profiles.other.enabledModels, ['new-model']);
+});
+test('session locks prevent concurrent idle edits by CLI and desktop', async t => {
+  const { backend } = await fixture(t); await backend.dispatch('newSession');
+  const other = new locks.SessionLeases();
+  await assert.rejects(other.acquire(backend.session.id), /already open/);
+  await backend.detach(); await other.acquire(backend.session.id); await other.close();
+});
+test('streaming, detachment, pending approval and reconnect preserve exactly one provider request', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (req, res) => {
+    requests++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer('responses', requests === 1 ? { tool: { name: 'write_file', arguments: { path: 'hello.txt', content: 'Built from desktop\n' } } } : { text: 'Created hello.txt with the requested content.' })));
+  });
+  const { backend, root, vault, project } = await fixture(t, { baseUrl });
+  await backend.dispatch('send', { text: 'Create hello.txt' }); const id = backend.session.id;
+  await waitFor(() => backend.requests.length); assert.equal(requests, 1);
+  await backend.close();
+  const second = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => second.close());
+  await second.initialize(); assert.equal(second.session.id, id); assert.equal(second.requests.length, 1); assert.equal(requests, 1);
+  await second.dispatch('reply', { id: second.requests[0].id, value: true });
+  await waitFor(() => second.status === 'complete');
+  assert.equal(requests, 2); assert.equal(await readFile(join(project, 'hello.txt'), 'utf8'), 'Built from desktop\n');
+  const result = second.view().session.history.find(turn => turn.role === 'tool');
+  assert.equal(result.change.path, 'hello.txt'); assert.ok(result.change.added > 0); assert.match(result.change.diff, /Built from desktop/);
+  assert.equal(second.view().session.history.at(-1).text, 'Created hello.txt with the requested content.');
+});
+test('questions can be answered and queued follow-ups run after the current turn', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(answer('responses', ++requests === 1 ? { tool: { name: 'ask_user', arguments: { question: 'Choose a color', options: ['Blue', 'Green'] } } } : { text: 'Finished ' + requests })));
+  });
+  const { backend } = await fixture(t, { baseUrl });
+  await backend.dispatch('send', { text: 'Ask me a question' });
+  await waitFor(() => backend.requests.length);
+  await backend.dispatch('send', { text: 'Then do this follow-up', timing: 'after' });
+  assert.equal(backend.session.pendingMessages[0].timing, 'after');
+  await backend.dispatch('setPermission', { permission: 'read-only' });
+  await backend.dispatch('reply', { id: backend.requests[0].id, value: 'Green' });
+  await waitFor(() => backend.status === 'complete');
+  assert.equal(requests, 3);
+  assert.deepEqual(backend.session.history.filter(item => item.role === 'user').map(item => item.text), ['Ask me a question', 'Then do this follow-up']);
+  assert.equal(backend.session.history.find(item => item.role === 'tool').text, 'Green');
+});
+test('a live stream restores text and thinking after reconnect without response truncation', async t => {
+  let response, requests = 0;
+  const baseUrl = await server(t, (_req, res) => { requests++; response = res; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(event('response.reasoning_summary_text.delta', { delta: 'Inspecting the project' })); });
+  const { backend } = await fixture(t, { baseUrl });
+  await backend.dispatch('send', { text: 'Think then answer' });
+  await waitFor(() => backend.liveThinking);
+  const id = backend.session.id;
+  await backend.detach(); await backend.dispatch('openSession', { id });
+  assert.equal(backend.liveThinking, 'Inspecting the project');
+  const text = 'A complete response. '.repeat(1500);
+  response.write(event('response.output_text.delta', { delta: text }));
+  response.end(event('response.completed', { response: answer('responses', { text }) }));
+  await waitFor(() => backend.status === 'complete');
+  assert.equal(requests, 1); assert.equal(backend.view().session.history.at(-1).text, text); assert.equal(backend.liveThinking, '');
+  await backend.dispatch('send', { text: 'Another turn' });
+  await waitFor(() => requests === 2); await backend.dispatch('cancel');
+  await waitFor(() => !['running', 'waiting'].includes(backend.status));
+});
+test('event replay is idempotent and public state omits daemon authentication', async t => {
+  const { backend } = await fixture(t); await backend.dispatch('newSession');
+  backend.info = { token: 'private-daemon-token', port: 1234 };
+  backend.event({ seq: 1, name: 'onText', args: ['hello'] }); backend.event({ seq: 1, name: 'onText', args: ['hello'] });
+  assert.equal(backend.liveText, 'hello'); assert.equal(JSON.stringify(backend.view()).includes('private-daemon-token'), false);
+});
+for (const protocol of ['responses', 'messages', 'chat-completions', 'gemini', 'gemini-interactions']) test('desktop uses native ' + protocol + ' requests with runtime vault keys', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (req, res, body) => {
+    requests++;
+    if (protocol === 'responses') { assert.ok(req.url.endsWith('/responses')); assert.ok(Array.isArray(body.input)); }
+    else if (protocol === 'messages') { assert.ok(req.url.endsWith('/messages')); assert.ok(Array.isArray(body.messages)); }
+    else if (protocol === 'chat-completions') { assert.ok(req.url.endsWith('/chat/completions')); assert.ok(Array.isArray(body.messages)); }
+    else if (protocol === 'gemini') { assert.match(req.url, /streamGenerateContent/); assert.ok(Array.isArray(body.contents)); }
+    else { assert.ok(req.url.endsWith('/interactions')); assert.ok(body.model); }
+    assert.equal(req.headers[protocol === 'messages' ? 'x-api-key' : protocol.startsWith('gemini') ? 'x-goog-api-key' : 'authorization'], protocol === 'messages' || protocol.startsWith('gemini') ? 'desktop-runtime-secret' : 'Bearer desktop-runtime-secret');
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer(protocol, { text: 'Native ' + protocol })));
+  });
+  const { backend } = await fixture(t, { baseUrl, protocol });
+  await backend.dispatch('saveProvider', { name: 'fixture', baseUrl, protocol, model: 'test-model', authMode: 'key', keyName: 'desktop', apiKey: 'desktop-runtime-secret' });
+  await backend.dispatch('send', { text: 'Hello natively' });
+  await waitFor(() => backend.status === 'complete' || backend.status === 'error');
+  assert.equal(backend.status, 'complete', backend.error); assert.equal(requests, 1);
+  assert.equal(backend.session.history.at(-1).text, 'Native ' + protocol);
+  assert.equal(backend.view().session.history.at(-1).model, 'test-model'); assert.equal(backend.view().session.history.at(-1).provider, 'fixture');
+  const saved = await readFile(join(config.dataDir(), 'sessions', backend.session.id + '.json'), 'utf8');
+  assert.equal(saved.includes('desktop-runtime-secret'), false);
+});

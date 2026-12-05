@@ -1,4 +1,4 @@
-name: Release package
+name: Release CLI and Desktop
 on:
   release:
     types: [published]
@@ -6,9 +6,11 @@ permissions:
   contents: read
 jobs:
   package:
+    name: Verify and package CLI
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    defaults:
+      run:
+        working-directory: cli
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,17 +18,70 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
           registry-url: https://registry.npmjs.org
       - run: npm ci --registry=https://registry.npmjs.org
-      - name: Validate release version
+      - name: Validate shared release version
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: node --input-type=module -e 'import {VERSION} from "./src/config.mjs"; import fs from "node:fs"; const p=JSON.parse(fs.readFileSync("package.json")); if(p.name!=="rodas-cli" || p.version!==VERSION || process.env.RELEASE_TAG!=="v"+VERSION) throw new Error("Release tag must match package and CLI version");'
+        run: node ../desktop/scripts/validate-release.mjs
       - run: npm pack
-      - name: Upload verified package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-cli
+          path: cli/rodas-cli-*.tgz
+          if-no-files-found: error
+  desktop:
+    name: Verify and package Windows Desktop
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Validate shared release version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node scripts/validate-release.mjs
+      - run: npm ci --registry=https://registry.npmjs.org
+      - run: npm run check
+      - run: npm test
+      - run: npm run smoke
+      - run: npm run dist
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - run: npm run smoke:packaged
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop
+          path: desktop/release/*.exe
+          if-no-files-found: error
+  publish:
+    name: Attach both applications to the same release
+    needs: [package, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+      - name: Generate checksums and upload release assets
+        working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           sha256sum rodas-cli-*.tgz > SHA256SUMS
-          gh release upload "$RELEASE_TAG" rodas-cli-*.tgz SHA256SUMS
+          sha256sum Rodas-Desktop-*.exe > SHA256SUMS-desktop.txt
+          gh release upload "$RELEASE_TAG" rodas-cli-*.tgz Rodas-Desktop-*.exe SHA256SUMS SHA256SUMS-desktop.txt --repo "$GITHUB_REPOSITORY"

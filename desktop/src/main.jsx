@@ -1,0 +1,271 @@
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import Markdown from 'react-markdown';
+import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Code2, Copy, Download, FileCode2, Folder, FolderOpen, GitBranch, KeyRound, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, Plus, Search, Settings2, ShieldCheck, Sparkles, Square, Terminal, Trash2, Users, X } from 'lucide-react';
+import { ModelPicker, ReasoningPicker, reasoningTitle } from './pickers.jsx';
+import { groupTranscript } from './transcript.mjs';
+import { useConversationScroll } from './use-conversation-scroll.jsx';
+import './styles.css';
+
+const api = window.rodas;
+const basename = path => path?.replaceAll(String.fromCharCode(92), '/').split('/').filter(Boolean).at(-1) || 'Open a project';
+const running = status => ['running', 'waiting', 'reconnecting'].includes(status);
+const compact = value => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(value || 0);
+const elapsed = seconds => seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's';
+const commands = [
+  ['/model', 'Choose a model', 'model'], ['/reasoning', 'Set reasoning effort', 'reasoning'], ['/settings', 'Providers and API keys', 'settings'],
+  ['/permissions', 'Conversation permissions', 'permissions'], ['/plan', 'Switch to Plan mode', 'plan'],
+  ['/edit', 'Switch to Edit mode', 'edit'], ['/new', 'Start a conversation', 'new'],
+  ['/export', 'Save conversation as Markdown', 'export'], ['/subagents', 'Delegation permissions', 'permissions'],
+  ['/clearqueue', 'Clear queued messages', 'clearqueue'], ['/help', 'Keyboard shortcuts', 'help'],
+];
+function IconButton({ title, children, ...props }) { return <button className="icon-button" title={title} aria-label={title} {...props}>{children}</button>; }
+function ReplyHeading({ model, provider, protocol, live = false }) {
+  return <div className="message-kicker">RODAS {model && <span className="reply-model" title={'Requested model: ' + model + (provider ? '\nProvider: ' + provider : '') + (protocol ? '\nProtocol: ' + protocol : '')}>{model}{provider && <span className="reply-provider"> · {provider}</span>}</span>}{live && <span className="live-label">LIVE</span>}</div>;
+}
+function Modal({ title, subtitle, children, close, wide = false }) {
+  const ref = useRef();
+  useEffect(() => {
+    const previous = document.activeElement; const node = ref.current;
+    node.querySelector('input,button,select,textarea')?.focus();
+    function keys(event) {
+      if (event.key === 'Escape') { event.stopPropagation(); close(); }
+      if (event.key !== 'Tab') return;
+      const focusable = [...node.querySelectorAll('button:not(:disabled),input,select,textarea,[tabindex="0"]')];
+      const first = focusable[0], last = focusable.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+    node.addEventListener('keydown', keys);
+    return () => { node.removeEventListener('keydown', keys); previous?.focus(); };
+  }, []);
+  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
+    <section className={'modal ' + (wide ? 'wide' : '')} ref={ref} role="dialog" aria-modal="true" aria-label={title}>
+      <header><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div><IconButton title="Close" onClick={close}><X size={18}/></IconButton></header>
+      {children}
+    </section>
+  </div>;
+}
+function Message({ turn, grouped = false }) {
+  const [copied, setCopied] = useState(false);
+  if (turn.role === 'tool') return <details className={'tool-card ' + (turn.isError ? 'failed' : '')}>
+    <summary><Terminal size={14}/><span>{turn.name || 'Tool result'}</span>{turn.change && <span className="diff-count"><b>+{turn.change.added}</b><i>-{turn.change.removed}</i></span>}<span className="tool-status">{turn.isError ? 'Failed' : 'Complete'}</span><ChevronDown size={14}/></summary>
+    {turn.change && <div className="diff"><div className="diff-path"><FileCode2 size={14}/>{turn.change.path}</div><pre>{turn.change.diff?.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line}{'\n'}</span>)}</pre></div>}
+    <pre className="tool-output">{turn.text}</pre>
+  </details>;
+  if (!turn.text) return null;
+  if (turn.source === 'harness') return <div className="harness-notice">{turn.text}</div>;
+  if (turn.role === 'user') return <article className="user-message"><div className="message-kicker">YOU</div><div className="user-text">{turn.text}</div></article>;
+  return <article className={grouped ? 'response-step' : 'assistant-message'}>{!grouped && <div className="assistant-mark">◇</div>}<div className="assistant-content">{!grouped && <ReplyHeading model={turn.model} provider={turn.provider} protocol={turn.protocol}/>}<div className="markdown"><Markdown components={{ a: ({ children }) => <span className="text-link">{children}</span>, img: ({ alt }) => <span>[Image: {alt}]</span> }}>{turn.text}</Markdown></div>
+    <button className="copy-button" onClick={async () => { await navigator.clipboard.writeText(turn.text); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>{copied ? <Check size={12}/> : <Copy size={12}/>} {copied ? 'Copied' : 'Copy'}</button>
+  </div></article>;
+}
+function ResponseGroup({ turns = [], session, live, children }) {
+  const attributed = turns.find(turn => turn.role === 'assistant' && turn.model);
+  const identity = attributed || (live ? { model: session?.model, provider: session?.profile, protocol: session?.protocol } : {});
+  if (!live && !turns.some(turn => turn.text || turn.change)) return null;
+  return <section className="assistant-message response-group"><div className="assistant-mark">◇</div><div className="assistant-content"><ReplyHeading {...identity} live={live}/>{turns.map((turn, index) => <React.Fragment key={index}>{turn.role === 'assistant' && turn.model && (turn.model !== identity.model || turn.provider !== identity.provider) && <ReplyHeading model={turn.model} provider={turn.provider} protocol={turn.protocol}/>}<Message turn={turn} grouped/></React.Fragment>)}{children}</div></section>;
+}
+function ProviderSettings({ state, call, close }) {
+  const [selected, setSelected] = useState(state.session?.profile || state.activeProfile), [form, setForm] = useState({}), [busy, setBusy] = useState(false), [notice, setNotice] = useState(''), [discovery, setDiscovery] = useState(null);
+  useEffect(() => {
+    const p = state.providers.find(item => item.name === selected);
+    setForm(p ? { ...p, keyName: '', apiKey: '', makeDefault: state.activeProfile === p.name } : { name: '', label: '', ...state.presets.rodas, model: '', keyName: 'default', apiKey: '', makeDefault: false, authMode: 'key' });
+    setNotice(''); setDiscovery(null);
+  }, [selected]);
+  const set = (key, value) => setForm(current => ({ ...current, [key]: value }));
+  async function save(event) {
+    event.preventDefault(); setBusy(true); setNotice('');
+    const result = await call('saveProvider', form);
+    if (result) { setNotice('Provider saved. Select its model from the model picker to use it.'); setForm(current => ({ ...current, apiKey: '' })); }
+    setBusy(false);
+  }
+  async function discover() {
+    setBusy(true);
+    try { const result = await api.invoke('models', { refresh: true }); setDiscovery(result); }
+    catch (error) { setNotice(error.message); }
+    setBusy(false);
+  }
+  const known = form.knownModels || form.enabledModels || [];
+  const providerModels = discovery?.allModels.filter(item => item.provider === selected) || [];
+  const unseen = providerModels.filter(item => !known.includes(item.id));
+  return <Modal title="Settings" subtitle="Your providers, models, and keys in one place." close={close} wide>
+    <div className="settings-layout"><nav className="settings-nav"><div className="section-label">PROVIDERS</div>{state.providers.map(p => <button key={p.name} className={selected === p.name ? 'selected' : ''} onClick={() => setSelected(p.name)}><span className="provider-dot"/>{p.label}</button>)}<button onClick={() => setSelected('')}><Plus size={14}/> Add provider</button><div className="settings-note"><ShieldCheck size={16}/><p>New desktop keys use your OS key store. Existing CLI keys remain usable.</p></div></nav>
+      <form className="provider-form" onSubmit={save}>
+        <div className="form-title"><KeyRound size={19}/><h3>{selected ? form.label : 'Add a provider'}</h3><span className="tag">Native API</span></div>
+        {!selected && <label>Start from<select value="" onChange={event => { const preset = state.presets[event.target.value]; if (preset) setForm(current => ({ ...current, ...preset, name: event.target.value })); }}><option value="" disabled>Choose a preset</option>{Object.entries(state.presets).map(([id,p]) => <option key={id} value={id}>{p.label}</option>)}</select></label>}
+        <div className="form-row"><label>Provider ID<input required disabled={!!selected} value={form.name || ''} placeholder="my-provider" pattern="[a-zA-Z0-9_-]{1,48}" onChange={e => set('name', e.target.value)}/></label><label>Display name<input value={form.label || ''} onChange={e => set('label', e.target.value)}/></label></div>
+        <label>API base URL<input required type="url" value={form.baseUrl || ''} onChange={e => set('baseUrl', e.target.value)} placeholder="https://rodasrouter.xyz/v1"/></label>
+        <div className="form-row"><label>API protocol<select value={form.protocol || 'responses'} onChange={e => set('protocol', e.target.value)}>{state.protocols.map(id => <option key={id}>{id}</option>)}</select></label><label>Default model<input required value={form.model || ''} placeholder="Model ID" onChange={e => set('model', e.target.value)}/></label></div>
+        <div className="form-divider"/>
+        <div className="form-row"><label>Authentication<select value={form.authMode || 'key'} onChange={e => set('authMode', e.target.value)}><option value="key">API key</option><option value="none">No key (local endpoint)</option></select></label><label>Environment variable<input value={form.apiKeyEnv || ''} placeholder="ROUTER_API_KEY" onChange={e => set('apiKeyEnv', e.target.value)}/></label></div>
+        {!!form.keys?.length && <label>Active saved key<select value={form.activeKey || form.keys[0]} onChange={e => set('activeKey', e.target.value)}>{form.keys.map(key => <option key={key}>{key}</option>)}</select></label>}
+        <div className="form-row"><label>New key name<input disabled={!state.vaultAvailable} value={form.keyName || ''} placeholder="personal" onChange={e => set('keyName', e.target.value)}/></label><label>New API key<input disabled={!state.vaultAvailable} type="password" autoComplete="off" value={form.apiKey || ''} placeholder={state.vaultAvailable ? 'Stored with OS encryption' : 'OS key store unavailable'} onChange={e => set('apiKey', e.target.value)}/></label></div>
+        <p className="field-hint">Leave the key blank to keep existing keys. Add another name to store multiple keys. Desktop keys stay in the desktop vault; CLI keys stay in the CLI store.</p>
+        <label className="checkbox-label"><input type="checkbox" checked={!!form.makeDefault} onChange={e => set('makeDefault', e.target.checked)}/> Use as the default provider for new conversations</label>
+        {selected && <details className="model-visibility"><summary>Model visibility <span>Choose which models appear</span></summary><button className="secondary-button" type="button" disabled={busy} onClick={discover}>Discover models</button>
+          {!!unseen.length && <p className="field-hint">{unseen.length} new models found. Check the models you want to add, then save.</p>}
+          {!!providerModels.length && <><label className="checkbox-label"><input type="checkbox" checked={!Array.isArray(form.enabledModels)} onChange={e => set('enabledModels', e.target.checked ? undefined : [form.model])}/> Show all models, including new ones</label><div className="visibility-list">{providerModels.map(item => <label className="checkbox-label" key={item.id}><input type="checkbox" checked={!Array.isArray(form.enabledModels) || form.enabledModels.includes(item.id)} onChange={e => { setForm(current => ({ ...current, knownModels: providerModels.map(m => m.id), enabledModels: e.target.checked ? [...new Set([...(current.enabledModels || providerModels.map(m => m.id)), item.id])] : (current.enabledModels || providerModels.map(m => m.id)).filter(id => id !== item.id) })); }}/>{item.id}{!known.includes(item.id) && <span className="tag">New</span>}</label>)}</div></>}
+          {discovery?.errors.filter(item => item.provider === selected).map(item => <p className="inline-error" key={item.provider}>{item.message}</p>)}
+        </details>}
+        {notice && <p role="status" className="save-notice">{notice}</p>}
+        <div className="form-actions"><span><ShieldCheck size={13}/> Keys never reach the conversation.</span><button className="primary-button" disabled={busy}>{busy ? 'Saving...' : 'Save provider'}</button></div>
+      </form>
+    </div>
+  </Modal>;
+}
+function Permissions({ state, call, close }) {
+  const session = state.session;
+  return <Modal title="Conversation permissions" subtitle="Saved with this conversation. Changes also apply while a task is running." close={close}>
+    <div className="permission-options">{[
+      ['ask', 'Ask before acting', 'Confirm file changes and commands.'], ['read-only', 'Read only', 'Inspect files and reason without changing your project.'],
+      ['auto-edit', 'Allow file edits', 'File changes are allowed. Commands still need approval.'], ['full-access', 'Full access', 'Allow commands and file changes. Requires confirmation.'],
+    ].map(([id,title,description]) => <button key={id} disabled={!session} className={session?.permission === id ? 'selected' : ''} onClick={() => call('setPermission', { permission: id })}><ShieldCheck size={18}/><span><strong>{title}</strong><small>{description}</small></span>{session?.permission === id && <Check size={17}/>}</button>)}</div>
+    <div className="permission-subagents"><h3><Users size={16}/> Subagents</h3><p>Delegation is disabled until you explicitly enable it.</p><select aria-label="Subagent permissions" disabled={!session} value={session?.subagentPermission || 'disabled'} onChange={e => call('setSubagents', { permission: e.target.value })}><option value="disabled">Disabled</option><option value="read-only">Allow read-only subagents</option><option value="auto-edit">Allow subagents to edit files</option></select></div>
+    {!session && <p className="field-hint padded">Start a conversation to set its permissions.</p>}
+  </Modal>;
+}
+function App() {
+  const [state, setState] = useState(null), [fatal, setFatal] = useState(''), [modal, setModal] = useState(null), [picker, setPicker] = useState(null), [toast, setToast] = useState('');
+  const [draft, setDraft] = useState(''), [pastes, setPastes] = useState({}), [sending, setSending] = useState(false), [showThinking, setShowThinking] = useState(true), [inspector, setInspector] = useState(true), [seconds, setSeconds] = useState(0), [questionAnswer, setQuestionAnswer] = useState(''), [commandIndex, setCommandIndex] = useState(0);
+  const input = useRef(), draftKey = useRef(null), drafts = useRef({}), turnStart = useRef(Date.now());
+  const modelAnchor = useRef(), reasoningAnchor = useRef();
+  const closePicker = useCallback(() => setPicker(null), []);
+  const busy = running(state?.status), session = state?.session;
+  const { scroll, content, onScroll, onWheel, showLatest, jumpToLatest } = useConversationScroll(session?.id || state?.project);
+  useEffect(() => { setPicker(null); }, [busy, session?.id, modal]);
+  async function call(action, args = {}) {
+    try { const result = await api.invoke(action, args); if (result?.providers) setState(result); return result; }
+    catch (error) { setToast(error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')); return null; }
+  }
+  useEffect(() => {
+    if (!api) { setFatal('The secure Rodas desktop bridge is unavailable. Open this app through Electron.'); return; }
+    let active = true;
+    const unsub = api.subscribe(next => { if (active) setState(next); });
+    api.invoke('bootstrap').then(next => { if (active) setState(next); }).catch(error => { if (active) setFatal(error.message); });
+    return () => { active = false; unsub(); };
+  }, []);
+  useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(''), 7000); return () => clearTimeout(timer); }, [toast]);
+  useEffect(() => {
+    const key = session?.id || state?.project || 'new';
+    if (draftKey.current === key) return;
+    draftKey.current = key;
+    let saved = drafts.current[key];
+    if (!saved) { try { saved = JSON.parse(localStorage.getItem('rodas-draft:' + key)); } catch {} }
+    setDraft(saved?.text || ''); setPastes(saved?.pastes || {});
+  }, [session?.id, state?.project]);
+  useEffect(() => {
+    if (!draftKey.current) return;
+    drafts.current[draftKey.current] = { text: draft, pastes };
+    try { if (draft) localStorage.setItem('rodas-draft:' + draftKey.current, JSON.stringify({ text: draft, pastes })); else localStorage.removeItem('rodas-draft:' + draftKey.current); } catch {}
+  }, [draft, pastes]);
+  useLayoutEffect(() => { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = Math.min(input.current.scrollHeight, 170) + 'px'; } }, [draft]);
+  useEffect(() => { if (!busy) return; turnStart.current = Date.now(); setSeconds(0); const timer = setInterval(() => setSeconds(Math.floor((Date.now() - turnStart.current) / 1000)), 1000); return () => clearInterval(timer); }, [busy, session?.id]);
+  const suggestions = draft.startsWith('/') && !draft.includes('\n') ? commands.filter(item => item[0].startsWith(draft.split(' ')[0])) : [];
+  useEffect(() => { setCommandIndex(0); }, [draft]);
+  async function command(action) {
+    if (['model', 'reasoning'].includes(action)) {
+      if (busy) setToast('Change model or reasoning after the current turn finishes.');
+      else setPicker(action);
+    }
+    else if (['settings', 'permissions', 'help'].includes(action)) setModal(action);
+    else if (action === 'new') await call('newSession');
+    else if (action === 'plan' || action === 'edit') { if (!session) await call('newSession'); await call('setMode', { mode: action }); }
+    else if (action === 'clearqueue') await call('clearQueue');
+    else if (action === 'export') { const result = await call('export'); if (result?.path) setToast('Exported to ' + result.path); }
+    setDraft('');
+  }
+  async function send(timing = 'steer') {
+    if (sending || !draft.trim()) return;
+    if (draft.startsWith('/')) {
+      const exact = commands.find(item => item[0] === draft.trim());
+      if (exact) { await command(exact[2]); return; }
+      if (suggestions[commandIndex]) { await command(suggestions[commandIndex][2]); return; }
+      setToast('Unknown command. Type / to see available commands.'); return;
+    }
+    setSending(true);
+    const text = Object.entries(pastes).reduce((text, [token, value]) => text.replaceAll(token, value), draft);
+    jumpToLatest();
+    const result = await call('send', { text, timing });
+    if (result) { setDraft(''); setPastes({}); }
+    setSending(false); input.current?.focus();
+  }
+  function keydown(event) {
+    if (event.key === 'Tab' && event.shiftKey) { event.preventDefault(); if (session) call('setMode', { mode: session.taskMode === 'plan' ? 'edit' : 'plan' }); return; }
+    if (suggestions.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); setCommandIndex(i => (i + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length); return; }
+    if (event.key === 'Tab' && suggestions.length) { event.preventDefault(); setDraft(suggestions[commandIndex][0]); return; }
+    if (event.key === 'Tab' && busy && draft.trim()) { event.preventDefault(); send('after'); return; }
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+    if (event.key === 'Escape' && busy) { event.preventDefault(); call('cancel'); }
+  }
+  if (fatal) return <div className="fatal"><span className="brand-glyph">◇</span><h1>Rodas couldn’t open</h1><p>{fatal}</p><button onClick={() => location.reload()}>Try again</button></div>;
+  if (!state) return <div className="loading"><span className="brand-glyph">◇</span><LoaderCircle className="spin" size={20}/><p>Opening your workspace...</p></div>;
+  const request = state.requests[0];
+  const question = request?.kind === 'question' ? request.args[0] : null;
+  const sessionList = state.sessions.filter(item => item.cwd === state.project);
+  const groups = groupTranscript(session?.history);
+  const hasLive = busy || !!state.liveText;
+  if (hasLive && groups.at(-1)?.type !== 'response') groups.push({ type: 'response', key: 'live', turns: [] });
+  const liveContent = <>
+    {busy && state.liveThinking && showThinking && <details className="thinking" open><summary><Sparkles size={14}/> Thinking <LoaderCircle size={13} className="spin"/></summary><div>{state.liveThinking}</div></details>}
+    {state.liveText && <div className="markdown streaming"><Markdown components={{ a: ({children}) => <span className="text-link">{children}</span>, img: () => null }}>{state.liveText}</Markdown></div>}
+    {busy && <div className="working" role="status"><span className="working-orbit"/><span>{state.tool ? 'Running ' + state.tool.name : state.activity || 'Working'}</span><span className="elapsed">{elapsed(seconds)}</span></div>}
+    {state.tool && <details className="live-tool"><summary><Terminal size={13}/> {state.tool.name}</summary><pre>{JSON.stringify(state.tool.arguments, null, 2)}</pre></details>}
+  </>;
+  return <div className="app-shell">
+    <div className="titlebar"><div className="brand"><span className="brand-glyph">◇</span>RODAS <span>DESKTOP</span></div><div className="titlebar-center">{state.project || 'Choose a project to begin'}</div><span className="preview-label">{state.version.split(' ')[0]} preview</span></div>
+    <div className="workspace">
+      <aside className="sidebar"><div className="project-area"><button className="project-button" onClick={() => call('chooseProject')}><span className="project-icon"><Folder size={19}/></span><span><small>WORKSPACE</small><strong>{basename(state.project)}</strong></span><ChevronDown size={15}/></button>{state.projects.length > 1 && <select aria-label="Recent projects" value={state.project || ''} onChange={e => call('selectProject', { path: e.target.value })}>{state.projects.map(path => <option key={path} value={path}>{basename(path)}</option>)}</select>}</div>
+        <button className="new-chat" onClick={() => state.project ? call('newSession') : call('chooseProject')}><Plus size={17}/> New conversation <kbd>+</kbd></button>
+        <div className="section-label conversation-label">CONVERSATIONS <span>{sessionList.length}</span></div>
+        <nav className="conversations" aria-label="Conversations">{sessionList.map(item => { const task = state.tasks.find(t => t.id === item.id && running(t.status)); return <div key={item.id} className={'conversation-row ' + (session?.id === item.id ? 'selected' : '')}><button className="conversation-select" onClick={() => call('openSession', { id: item.id })}>{task ? <span className="live-dot"/> : <MessageSquare size={14}/>}<span>{item.title}</span>{task?.waiting > 0 && <span className="waiting-dot"/>}</button><IconButton title={'Delete conversation: ' + item.title} className="icon-button delete-conversation" onClick={async () => { const result = await call('deleteSession', { id: item.id }); if (result && !result.sessions.some(entry => entry.id === item.id)) { delete drafts.current[item.id]; try { localStorage.removeItem('rodas-draft:' + item.id); } catch {} } }}><Trash2 size={14}/></IconButton></div>; })}{!sessionList.length && <p className="sidebar-empty">Your conversations will appear here.</p>}</nav>
+        <div className="sidebar-bottom"><div className="engine-status"><span className="status-dot"/><div><strong>Shared Rodas engine</strong><small>CLI {state.engineVersion} · Desktop preview</small></div></div><button onClick={() => setModal('settings')}><Settings2 size={16}/> Settings <span>Providers & keys</span></button><button onClick={() => setModal('help')}><CircleHelp size={16}/> Shortcuts & help</button></div>
+      </aside>
+      <main className="main-pane"><header className="conversation-header"><div><span className="breadcrumb">{basename(state.project)} <ChevronRight size={12}/></span><strong>{session?.title || 'New conversation'}</strong></div><div className="header-actions">{session?.taskMode === 'plan' && <span className="plan-badge">PLAN MODE</span>}<IconButton title="Export conversation" disabled={!session} onClick={() => command('export')}><Download size={16}/></IconButton><IconButton title={inspector ? 'Hide task details' : 'Show task details'} onClick={() => setInspector(!inspector)}>{inspector ? <PanelRightClose size={17}/> : <PanelRightOpen size={17}/>}</IconButton></div></header>
+        <div className="conversation-scroll" ref={scroll} onScroll={onScroll} onWheel={onWheel} tabIndex={0} aria-label="Conversation transcript">
+          <div className="conversation-content" ref={content}>
+            {!session?.history.length && !busy && <div className="welcome"><div className="welcome-project"><FolderOpen size={18}/>{state.project ? basename(state.project) : 'Rodas Desktop'}</div><h1>What would you like to work on?</h1><p>Ask a question, make a change, or start with a plan.</p><div className="starter-grid">{[['Explore the project', 'Explore the codebase and explain its architecture, entry points, and how to run its tests.', FolderOpen, 'Find your way around the code'], ['Build a feature', 'Help me build a new feature. First inspect this project and ask me what I want to create.', Code2, 'Turn an idea into working code'], ['Review changes', 'Review this project for a concrete bug. Explain the issue and propose a fix with tests.', Search, 'Look for bugs and missing tests'], ['Plan a task', 'Inspect this project and help me plan the next improvement. Ask what I want to work on first.', GitBranch, 'Work through the approach first']].map(([title,prompt,Icon,description]) => <button key={title} onClick={async () => { if (title === 'Plan a task' && state.project) { if (!session) await call('newSession'); await call('setMode', { mode: 'plan' }); } setDraft(prompt); input.current?.focus(); }}><Icon size={18}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={14}/></button>)}</div>{!state.project && <button className="open-project-cta" onClick={() => call('chooseProject')}><FolderOpen size={15}/> Open a project</button>}</div>}
+            {groups.map((group, index) => group.type === 'user' ? <Message key={group.key} turn={group.turn}/> : <ResponseGroup key={group.key} turns={group.turns} session={session} live={hasLive && index === groups.length - 1}>{hasLive && index === groups.length - 1 && liveContent}</ResponseGroup>)}
+            {state.error && <div className="error-banner" role="alert"><strong>Task needs attention</strong><p>{state.error}</p><span>Your saved conversation is preserved. Review the result before sending another message.</span></div>}
+            {state.daemonWarning && <div className="error-banner"><p>{state.daemonWarning}</p></div>}
+          </div>
+        </div>
+        {showLatest && <button className="jump-latest" onClick={jumpToLatest}><ArrowDown size={14}/> Jump to latest</button>}
+        <div className="composer-area">
+          {request && <div className="approval-card"><div className="approval-heading">{question ? <CircleHelp size={18}/> : <ShieldCheck size={18}/>}<strong>{question ? 'Rodas has a question' : 'Approval required'}</strong><span>{state.requests.length > 1 ? state.requests.length + ' pending' : 'Waiting for you'}</span></div><p>{question?.question || request.args[0]}</p>{!question && <pre>{typeof request.args[1] === 'string' ? request.args[1] : JSON.stringify(request.args[1], null, 2)}</pre>}
+            {question ? <><div className="question-options">{question.options?.map(option => <button key={option} onClick={() => call('reply', { id: request.id, value: option })}>{option}</button>)}</div><form className="question-answer" onSubmit={async e => { e.preventDefault(); if (await call('reply', { id: request.id, value: questionAnswer })) setQuestionAnswer(''); }}><input aria-label="Your answer" placeholder="Or type your answer..." value={questionAnswer} onChange={e => setQuestionAnswer(e.target.value)}/><button className="primary-button" disabled={!questionAnswer.trim()}>Answer</button><button type="button" className="text-button" onClick={() => call('reply', { id: request.id, value: null })}>Skip</button></form></> : <div className="approval-actions"><button className="secondary-button" onClick={() => call('reply', { id: request.id, value: false })}>Deny</button><button className="primary-button" onClick={() => call('reply', { id: request.id, value: true })}>Allow once</button></div>}
+          </div>}
+          {!!session?.pendingMessages.length && <div className="queued-messages"><Clock3 size={13}/><span>{session.pendingMessages.length} queued · {session.pendingMessages[0].timing === 'after' ? 'After this turn' : 'At the next step'}: {session.pendingMessages[0].text.slice(0, 100)}</span><button onClick={() => call('clearQueue')}>Clear</button></div>}
+          <div className={'composer ' + (session?.taskMode === 'plan' ? 'plan-composer' : '')}>
+            {!!suggestions.length && <div className="command-menu" role="listbox" aria-label="Commands">{suggestions.map(([name,description,action],i) => <button key={name} className={commandIndex === i ? 'selected' : ''} onMouseDown={e => e.preventDefault()} onClick={() => command(action)}><code>{name}</code><span>{description}</span>{i === commandIndex && <kbd>↵</kbd>}</button>)}</div>}
+            {session?.taskMode === 'plan' && <div className="plan-composer-label"><GitBranch size={13}/> PLAN MODE <span>Explore and plan. File changes are disabled.</span></div>}
+            <textarea ref={input} aria-label="Message Rodas" placeholder={state.project ? busy ? 'Steer the task, or queue what comes next...' : 'Ask Rodas to build, fix, or explore...' : 'Open a project to start building...'} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={keydown} onPaste={event => {
+              const text = event.clipboardData.getData('text');
+              if (text.length < 800) return;
+              event.preventDefault(); const token = '[Pasted content ' + text.length.toLocaleString() + ' chars #' + Date.now().toString(36) + ']';
+              const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd;
+              setPastes(current => ({ ...current, [token]: text })); setDraft(current => current.slice(0, start) + token + current.slice(end));
+            }} rows={2}/>
+            <div className="composer-toolbar"><div className="composer-controls"><button ref={modelAnchor} className="model-button" disabled={busy} aria-label="Choose model" aria-haspopup="listbox" aria-expanded={picker === 'model'} title={'Provider: ' + (session?.profile || state.activeProfile)} onClick={() => setPicker(picker === 'model' ? null : 'model')}><span>{session?.model || state.providers.find(p => p.name === state.activeProfile)?.model || 'Select a model'}</span><ChevronDown size={12}/></button><button ref={reasoningAnchor} className="reasoning-button" disabled={busy || !state.reasoning?.model} aria-label={'Reasoning effort: ' + reasoningTitle(state.reasoning?.effort || 'default')} aria-haspopup="listbox" aria-expanded={picker === 'reasoning'} title="Reasoning effort" onClick={() => setPicker(picker === 'reasoning' ? null : 'reasoning')}><Brain size={14}/><span>{reasoningTitle(state.reasoning?.effort || 'default')}</span><ChevronDown size={12}/></button><button className={'mode-button ' + (session?.taskMode === 'plan' ? 'plan-active' : '')} onClick={async () => { if (!session) await call('newSession'); await call('setMode', { mode: session?.taskMode === 'plan' ? 'edit' : 'plan' }); }}><GitBranch size={13}/>{session?.taskMode === 'plan' ? 'Plan' : 'Edit'}<kbd>⇧ Tab</kbd></button></div><div className="send-controls">{busy && <IconButton title="Stop current turn (Esc)" onClick={() => call('cancel')}><Square size={14} fill="currentColor"/></IconButton>}<button className="send-button" aria-label={busy ? 'Send at next step' : 'Send message'} disabled={!draft.trim() || sending || !state.project} onClick={() => send()}>{sending ? <LoaderCircle className="spin" size={18}/> : <ArrowUp size={19}/>}</button></div></div>
+          </div>
+          <div className="composer-caption"><span><kbd>↵</kbd> {busy ? 'next step' : 'send'} <span className="caption-dot">·</span> <kbd>⇧ ↵</kbd> newline {busy && <><span className="caption-dot">·</span><kbd>Tab</kbd> queue after turn <span className="caption-dot">·</span><kbd>Esc</kbd> stop</>}</span><button onClick={() => setModal('permissions')}><ShieldCheck size={12}/>{session?.permission || 'ask'}</button></div>
+        </div>
+      </main>
+      {inspector && <aside className="inspector"><div className="inspector-title">TASK DETAILS <span className={'status-pill ' + (busy ? 'active' : '')}>{busy ? state.status : 'Ready'}</span></div><section><div className="section-label">ENVIRONMENT</div><div className="detail-pair"><span>Project</span><strong title={state.project}>{basename(state.project)}</strong></div><div className="detail-pair"><span>Provider</span><strong>{session?.profile || state.activeProfile}</strong></div><div className="detail-pair"><span>Protocol</span><strong>{session?.protocol || 'Not selected'}</strong></div><div className="detail-pair"><span>Mode</span><strong className={session?.taskMode === 'plan' ? 'plan-text' : ''}>{session?.taskMode === 'plan' ? 'Plan' : 'Edit'}</strong></div></section>
+        <section><div className="section-label">CONTEXT & USAGE</div><div className="context-meter"><span style={{ width: Math.min(100, 100 - (state.context?.percentLeft ?? 100)) + '%' }}/></div><div className="context-info"><span>{state.context ? Math.max(0, state.context.percentLeft).toFixed(0) + '% context left' : 'Updates when a turn starts'}</span><span>{session?.compactions || 0} compactions</span></div><div className="usage-grid"><div><span>Input tokens</span><strong>{compact(session?.usage?.input)}</strong></div><div><span>Output tokens</span><strong>{compact(session?.usage?.output)}</strong></div></div></section>
+        {!!state.accountLines.length && <section title={state.accountDetails}><div className="section-label">RODAS ROUTER <button onClick={() => call('refreshAccount')}>Refresh</button></div>{state.accountLines.map((line,i) => <p className="account-line" key={i}>{line}</p>)}</section>}
+        <section><div className="section-label">PLAN</div>{session?.plan?.length ? <ol className="plan-list">{session.plan.map((step,i) => <li key={i} className={step.status}><span>{step.status === 'complete' ? <Check size={12}/> : i + 1}</span><div>{step.title}<small>{step.status}</small></div></li>)}</ol> : <div className="inspector-empty"><GitBranch size={19}/><p>Plans appear here as Rodas breaks down the work.</p></div>}</section>
+        <section><div className="section-label">SUBAGENTS <button onClick={() => setModal('permissions')}>Manage</button></div>{session?.subagents?.length ? session.subagents.map(child => <details className="child-agent" key={child.id}><summary><Users size={14}/>{child.name}<span>{child.status}</span></summary><p>{child.task}</p><pre>{child.report || child.error}</pre></details>) : <div className="inspector-empty"><Users size={19}/><p>{session?.subagentPermission === 'disabled' || !session ? 'Delegation is off. You decide when to enable it.' : 'Subagents are enabled for this conversation.'}</p></div>}</section>
+        <div className="background-note"><Clock3 size={16}/><p>Tasks continue when you close this window. Reopen the conversation to reconnect. Use Stop to end a turn.</p></div>
+      </aside>}
+    </div>
+    <footer className="statusbar"><span><span className={'status-dot ' + (busy ? 'busy' : '')}/>{busy ? 'Task ' + state.status : 'Rodas Desktop Preview'} <span className="statusbar-divider">/</span> {basename(state.project)}</span><span>{state.accountLines[0] || 'Native protocols. Shared engine.'}<span className="statusbar-divider">/</span><button onClick={() => setShowThinking(!showThinking)}>Thinking {showThinking ? 'visible' : 'hidden'}</button></span></footer>
+    {toast && <div className="toast" role="status"><span>{toast}</span><IconButton title="Dismiss" onClick={() => setToast('')}><X size={14}/></IconButton></div>}
+    {picker === 'model' && <ModelPicker state={state} call={call} anchor={modelAnchor} close={closePicker}/>}
+    {picker === 'reasoning' && <ReasoningPicker state={state} call={call} anchor={reasoningAnchor} close={closePicker}/>}
+    {modal === 'settings' && <ProviderSettings state={state} call={call} close={() => setModal(null)}/>}
+    {modal === 'permissions' && <Permissions state={state} call={call} close={() => setModal(null)}/>}
+    {modal === 'help' && <Modal title="Make yourself at home" subtitle="A few shortcuts to keep you moving." close={() => setModal(null)}><div className="help-list">{[['Enter', 'Send a message, or steer at the next step'], ['Shift + Enter', 'Insert a new line'], ['Tab while running', 'Queue your message after this turn'], ['Shift + Tab', 'Switch between Plan and Edit'], ['Esc in composer', 'Stop the current turn'], ['/', 'Browse commands; Tab to complete'], ['↑ / ↓ in model picker', 'Choose a model; Enter to select']].map(([keys, text]) => <div key={keys}><kbd>{keys}</kbd><span>{text}</span></div>)}</div><p className="help-note">Desktop and CLI share providers, sessions, tools, MCP, hooks, and skills. New desktop keys use a separate encrypted vault. This is an early desktop preview.</p></Modal>}
+  </div>;
+}
+createRoot(document.getElementById('root')).render(<App/>);

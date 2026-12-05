@@ -1,0 +1,174 @@
+import { app } from 'electron';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { config, daemon } from '../electron/engine.mjs';
+import { answer, event } from '../../cli/test/helpers.mjs';
+import { listenLoopback } from '../../cli/src/loopback.mjs';
+
+const root = process.env.RODAS_SMOKE_ROOT, output = process.env.RODAS_SMOKE_OUTPUT;
+console.log('Desktop smoke: fixture initialization.');
+let requests = 0, runtime, continueStream, finishStream;
+const errors = [];
+const server = createServer(async (req, res) => {
+  let raw = ''; for await (const chunk of req) raw += chunk;
+  if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ data: [{ id: 'preview-model' }, { id: 'second-model' }] })); return; }
+  const payload = JSON.parse(raw);
+  assert.equal(payload.parallel_tool_calls, true);
+  assert.match(payload.instructions, /Batching is an optimization, not a quota/);
+  requests++;
+  if (requests < 3) {
+    const tool = requests === 1 ? { name: 'write_file', arguments: { path: 'hello.txt', content: 'Built with Rodas Desktop.\n' } } : { name: 'ask_user', arguments: { question: 'Which color should the accent use?', options: ['Mint', 'Blue'] } };
+    const data = answer('responses', { tool });
+    if (requests === 1) data.output.push({ type: 'function_call', id: 'fc_batch', call_id: 'tool_batch', name: 'list_files', arguments: JSON.stringify({ path: '.', recursive: false }) });
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(data));
+  } else {
+    const text = '## Your workspace is ready\n\nCreated **hello.txt** and confirmed your choice of a mint accent.\n\n- File editing and approval are connected to the shared engine.\n- Conversations survive closing and reopening the window.\n- The full response is saved without truncation.\n\n' + 'Verified against the local preview provider.\n\n'.repeat(60);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(event('response.reasoning_summary_text.delta', { delta: 'Checking the saved file and your response.' }));
+    const chunks = text.match(/.{1,90}(?:\n|$)|[\s\S]{1,90}/g) || [text];
+    for (const [index, chunk] of chunks.entries()) {
+      res.write(event('response.output_text.delta', { delta: chunk }));
+      if (index === Math.floor(chunks.length / 2)) await new Promise(done => { continueStream = done; });
+      await new Promise(done => setTimeout(done, 10));
+    }
+    await new Promise(done => { finishStream = done; });
+    res.end(event('response.completed', { response: answer('responses', { text }) }));
+  }
+});
+await listenLoopback(server);
+const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1';
+await config.saveConfig({ version: 1, activeProfile: 'preview', profiles: { preview: { label: 'Preview provider', baseUrl, protocol: 'responses', model: 'preview-model', authMode: 'none' } } });
+const waitFor = async check => {
+  const end = Date.now() + 20000;
+  while (Date.now() < end) { const result = await check(); if (result) return result; await new Promise(done => setTimeout(done, 50)); }
+  throw new Error('UI smoke condition timed out.');
+};
+try {
+  console.log('Desktop smoke: opening Electron shell.');
+  const main = await import('../electron/main.mjs'); runtime = main.runtime();
+  console.log('Desktop smoke: waiting for renderer.');
+  const window = runtime.window, backend = runtime.backend;
+  window.webContents.on('console-message', details => { if (details.level === 'error') errors.push(details.message); });
+  window.webContents.on('render-process-gone', (_event, details) => errors.push('Renderer exited: ' + details.reason));
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".welcome")'));
+  assert.equal(await window.webContents.executeJavaScript('typeof window.require'), 'undefined');
+  assert.equal(await window.webContents.executeJavaScript('typeof window.process'), 'undefined');
+  const invoke = (action, args = {}) => window.webContents.executeJavaScript('window.rodas.invoke(' + JSON.stringify(action) + ',' + JSON.stringify(args) + ')');
+  await backend.enqueue(() => backend.addProject(join(root, 'project')));
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".send-button").disabled || document.querySelector(".project-button strong").textContent === "project"'));
+  await mkdir(output, { recursive: true });
+  await writeFile(join(output, 'desktop-smoke-welcome.png'), (await window.webContents.capturePage()).toPNG());
+  await invoke('newSession');
+  await invoke('setMode', { mode: 'plan' });
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".plan-composer-label")'));
+  await invoke('setMode', { mode: 'edit' });
+  await invoke('send', { text: 'Create hello.txt and ask me which color to use.' });
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".approval-actions")'));
+  const id = backend.session.id;
+  await backend.enqueue(() => backend.detach());
+  await invoke('openSession', { id });
+  assert.equal(requests, 1);
+  await window.webContents.executeJavaScript('document.querySelector(".approval-actions .primary-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('[...document.querySelectorAll(".question-options button")].some(button => button.textContent === "Mint")'));
+  await window.webContents.executeJavaScript('[...document.querySelectorAll(".question-options button")].find(button => button.textContent === "Mint").click()');
+  await waitFor(() => continueStream);
+  await waitFor(() => window.webContents.executeJavaScript('(() => { const el = document.querySelector(".conversation-scroll"); return el.scrollHeight - el.clientHeight > 300 && el.scrollHeight - el.scrollTop - el.clientHeight < 4; })()'));
+  await window.webContents.executeJavaScript('(() => { const el = document.querySelector(".conversation-scroll"); el.dispatchEvent(new WheelEvent("wheel", { deltaY: -600, bubbles: true })); el.scrollTop = 0; })()');
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".jump-latest")'));
+  continueStream(); await waitFor(() => finishStream);
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".streaming")?.textContent.length > 2500'));
+  assert.equal(await window.webContents.executeJavaScript('document.querySelector(".conversation-scroll").scrollTop'), 0);
+  await window.webContents.executeJavaScript('document.querySelector(".tool-card").open = true');
+  await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.equal(await window.webContents.executeJavaScript('document.querySelector(".conversation-scroll").scrollTop'), 0);
+  await window.webContents.executeJavaScript('document.querySelector(".jump-latest").click()');
+  await waitFor(() => window.webContents.executeJavaScript('(() => { const el = document.querySelector(".conversation-scroll"); return el.scrollHeight - el.scrollTop - el.clientHeight < 4 && !document.querySelector(".jump-latest"); })()'));
+  finishStream();
+  await waitFor(() => backend.status === 'complete');
+  assert.equal(requests, 3); assert.equal(await readFile(join(root, 'project', 'hello.txt'), 'utf8'), 'Built with Rodas Desktop.\n');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".assistant-message").length > 0 && !document.querySelector(".working")'));
+  assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".response-group").length'), 1);
+  assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".tool-card").length'), 3);
+  assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".response-group .message-kicker").length'), 1);
+  assert.equal(await window.webContents.executeJavaScript('document.querySelector(".reply-model").textContent.includes("preview-model") && document.querySelector(".reply-provider").textContent.includes("preview")'), true);
+  await window.webContents.executeJavaScript('document.querySelector(".tool-card").open = true; document.querySelector(".conversation-scroll").scrollTop = 0');
+  await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.equal(await window.webContents.executeJavaScript('document.querySelector(".conversation-scroll").scrollTop'), 0);
+  await writeFile(join(output, 'desktop-smoke-conversation.png'), (await window.webContents.capturePage()).toPNG());
+  const savedText = backend.session.history.at(-1).text;
+  await invoke('switchModel', { provider: 'preview', model: 'second-model' });
+  assert.equal(backend.session.id, id); assert.equal(backend.session.history.at(-1).text, savedText);
+  await invoke('openSession', { id });
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".reply-model")?.textContent.includes("preview-model")'));
+  assert.equal(await window.webContents.executeJavaScript('document.querySelector(".reply-model").textContent.includes("second-model")'), false);
+  await window.webContents.executeJavaScript('document.querySelector(".model-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".model-list [role=option]").length === 2'));
+  assert.equal(await window.webContents.executeJavaScript('document.activeElement === document.querySelector(".model-search input")'), true);
+  for (const keyCode of ['Home', 'Down']) { window.webContents.sendInputEvent({ type: 'keyDown', keyCode }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode }); }
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".model-search input").getAttribute("aria-activedescendant") === "model-option-1"'));
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".model-dropdown")'));
+  assert.equal(backend.session.model, 'second-model'); assert.equal(requests, 3);
+  await window.webContents.executeJavaScript('document.querySelector(".model-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".model-list [role=option]").length === 2'));
+  await window.webContents.insertText('no-such-model');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".model-list [role=option]").length === 1 && document.querySelector(".model-list").textContent.includes("Custom model")'));
+  await window.webContents.executeJavaScript('document.querySelector(".conversation-header").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".model-dropdown")'));
+  await window.webContents.executeJavaScript('document.querySelector(".model-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".model-list [role=option]").length === 2'));
+  await writeFile(join(output, 'desktop-smoke-models.png'), (await window.webContents.capturePage()).toPNG());
+  assert.equal(await window.webContents.executeJavaScript('!!document.querySelector(".modal-backdrop")'), false);
+  const dropdownPosition = await window.webContents.executeJavaScript('(() => { const a = document.querySelector(".model-button").getBoundingClientRect(), p = document.querySelector(".model-dropdown").getBoundingClientRect(); return { distance: Math.abs(a.top - p.bottom), left: p.left, right: p.right, top: p.top, width: innerWidth }; })()');
+  assert.ok(dropdownPosition.distance < 12); assert.ok(dropdownPosition.left >= 0 && dropdownPosition.right <= dropdownPosition.width && dropdownPosition.top >= 45);
+  await window.webContents.executeJavaScript('document.querySelector(".model-search input").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".model-dropdown")'));
+  assert.equal(await window.webContents.executeJavaScript('document.activeElement === document.querySelector(".model-button")'), true);
+  await window.webContents.executeJavaScript('document.querySelector(".reasoning-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".reasoning-options")'));
+  await writeFile(join(output, 'desktop-smoke-reasoning.png'), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript('[...document.querySelectorAll(".reasoning-options button")].find(b => b.querySelector("strong").textContent === "High").click()');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".reasoning-dropdown") && document.querySelector(".reasoning-button").textContent.includes("High")'));
+  assert.equal(backend.view().reasoning.effort, 'high');
+  assert.equal(backend.session.id, id); assert.equal(backend.session.history.at(-1).text, savedText);
+  await window.webContents.executeJavaScript('document.querySelector(".reasoning-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.activeElement?.getAttribute("aria-selected") === "true"'));
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Home' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Home' });
+  await waitFor(() => window.webContents.executeJavaScript('document.activeElement?.querySelector("strong")?.textContent === "Default"'));
+  window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".reasoning-dropdown") && document.activeElement === document.querySelector(".reasoning-button")'));
+  window.setSize(980, 680);
+  await window.webContents.executeJavaScript('document.querySelector(".model-button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".model-list [role=option]").length === 2'));
+  const compactLayout = await window.webContents.executeJavaScript('(() => { const p = document.querySelector(".model-dropdown").getBoundingClientRect(), a = document.querySelector(".composer-controls").getBoundingClientRect(), b = document.querySelector(".send-controls").getBoundingClientRect(); return { top: p.top, right: p.right, width: innerWidth, fits: a.right <= b.left }; })()');
+  assert.ok(compactLayout.top >= 45 && compactLayout.right <= compactLayout.width && compactLayout.fits);
+  await writeFile(join(output, 'desktop-smoke-compact.png'), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript('document.querySelector(".model-button").click()');
+  window.setSize(1440, 940);
+  await window.webContents.executeJavaScript('[...document.querySelectorAll(".sidebar-bottom button")].find(button => button.textContent.includes("Settings")).click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".provider-form input")?.value === "preview"'));
+  await writeFile(join(output, 'desktop-smoke-settings.png'), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript('document.querySelector(".modal header .icon-button").click()');
+  await invoke('newSession'); const temporary = backend.session.id;
+  let confirmations = 0; backend.confirm = async title => { assert.equal(title, 'Delete conversation'); confirmations++; return confirmations > 1; };
+  await window.webContents.executeJavaScript('document.querySelector(".conversation-row.selected .delete-conversation").click()');
+  await waitFor(() => confirmations === 1); assert.equal(backend.session.id, temporary);
+  await window.webContents.executeJavaScript('document.querySelector(".conversation-row.selected .delete-conversation").click()');
+  await waitFor(() => confirmations === 2 && backend.session === null);
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".conversation-row").length === 1 && !!document.querySelector(".welcome")'));
+  assert.equal(backend.index.some(item => item.id === temporary), false);
+  await invoke('openSession', { id }); assert.equal(backend.session.history.at(-1).text, savedText);
+  assert.deepEqual(errors, []);
+  console.log('Desktop UI smoke passed: secure renderer, project, Plan/Edit, live daemon, detach/reconnect, batched tools, approval, questions, file diff, full response, stable streaming scroll, jump to latest, grouped response, saved model attribution, model dropdown, keyboard navigation, persisted reasoning, compact layout, settings, deletion confirmation and sidebar deletion.');
+  await backend.close(); await daemon.manageDaemon('stop');
+  server.closeAllConnections(); server.close(); app.exit(0);
+} catch (error) {
+  console.error(error.stack);
+  console.error('Renderer errors:', JSON.stringify(errors));
+  try { console.error('Renderer diagnostics:', await runtime?.window?.webContents.executeJavaScript('JSON.stringify({ ready: document.readyState, bridge: typeof window.rodas, text: document.body.innerText.slice(0, 400) })')); } catch {}
+  try { if (runtime?.window) { await mkdir(output, { recursive: true }); await writeFile(join(output, 'desktop-smoke-failure.png'), (await runtime.window.webContents.capturePage()).toPNG()); } } catch {}
+  await runtime?.backend?.close(); await daemon.manageDaemon('stop').catch(() => {});
+  server.closeAllConnections(); server.close(); app.exit(1);
+}

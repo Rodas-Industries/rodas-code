@@ -1,0 +1,16 @@
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawn } from 'node:child_process';
+import electron from 'electron';
+const root = await mkdtemp(join(tmpdir(), 'rodas-desktop-ui-'));
+await mkdir(join(root, 'project'));
+const env = { ...process.env, RODAS_HOME: join(root, 'home'), RODAS_DESKTOP_HOME: join(root, 'desktop'), RODAS_SMOKE_ROOT: root, RODAS_SMOKE_OUTPUT: resolve('../.artifacts') };
+delete env.ELECTRON_RUN_AS_NODE;
+for (const name of Object.keys(env)) if (/(API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET)/i.test(name)) delete env[name];
+const child = spawn(electron, [process.env.CI && process.platform === 'linux' ? '--no-sandbox' : '--disable-gpu', 'scripts/smoke-entry.cjs'], { cwd: resolve('.'), env, stdio: 'inherit', windowsHide: true });
+const timer = setTimeout(() => { console.error('Desktop smoke test timed out.'); child.kill(); }, 120000);
+const code = await new Promise(resolve => { child.once('error', error => { console.error(error.message); resolve(1); }); child.once('exit', code => resolve(code ?? 1)); });
+clearTimeout(timer);
+await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+process.exitCode = code;

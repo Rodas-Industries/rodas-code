@@ -1,0 +1,43 @@
+name: Checks
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - run: npm ci --registry=https://registry.npmjs.org
+      - run: npm run check
+      - run: npm test
+      - run: npm pack --ignore-scripts
+  desktop:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --registry=https://registry.npmjs.org
+      - run: npm run check
+      - run: npm test
+      - run: xvfb-run -a npm run smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-smoke-screenshots
+          path: .artifacts/desktop-smoke*.png
+          if-no-files-found: ignore

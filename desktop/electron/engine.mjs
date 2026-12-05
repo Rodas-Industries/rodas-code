@@ -1,0 +1,11 @@
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, sep } from 'node:path';
+const root = fileURLToPath(new URL('../engine/src/', import.meta.url)).replace('app.asar' + sep, 'app.asar.unpacked' + sep);
+const get = name => import(pathToFileURL(join(root, name + '.mjs')).href);
+export const config = await get('config');
+export const sessions = await get('session');
+export const daemon = await get('daemon-client');
+export const models = await get('models');
+export const locks = await get('session-lock');
+export const accounts = await get('router-account');
+export const reasoning = await get('reasoning-config');
