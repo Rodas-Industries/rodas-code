@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, mkdir, realpath, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopBackend, publicSession } from '../electron/backend.mjs';
@@ -49,12 +49,32 @@ test('reply attribution survives compaction archives and does not guess for olde
 });
 test('project selection and safe defaults persist across desktop restarts', async t => {
   const { backend, root, vault, project } = await fixture(t);
+  const canonicalProject = await realpath(project);
+  assert.equal(backend.project, canonicalProject);
   await backend.dispatch('newSession'); const id = backend.session.id;
   assert.equal(backend.view().session.permission, 'ask');
   await backend.close();
   const second = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => second.close());
   await second.initialize();
-  assert.equal(second.project, project); assert.equal(second.session.id, id); assert.equal(second.view().session.taskMode, 'edit');
+  assert.equal(second.project, canonicalProject); assert.equal(second.session.id, id); assert.equal(second.view().session.taskMode, 'edit');
+});
+
+test('project path aliases resolve to one canonical project across restarts', async t => {
+  const { backend, root, vault, project } = await fixture(t);
+  const canonicalProject = await realpath(project), alias = join(root, 'project-alias');
+  await symlink(canonicalProject, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.notEqual(alias, canonicalProject);
+  await backend.addProject(alias);
+  assert.equal(backend.project, canonicalProject);
+  assert.deepEqual(backend.preferences.projects, [canonicalProject]);
+  await backend.dispatch('newSession'); const id = backend.session.id;
+  await backend.close();
+  const restored = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => restored.close());
+  await restored.initialize();
+  assert.equal(restored.project, canonicalProject);
+  assert.equal(restored.session.cwd, canonicalProject);
+  assert.equal(restored.session.id, id);
+  assert.deepEqual(restored.preferences.projects, [canonicalProject]);
 });
 
 test('deleting the selected conversation requires confirmation and persists after restart', async t => {
