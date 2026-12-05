@@ -1,3 +1,5 @@
+import { HOOK_CATALOG } from './hooks.mjs';
+
 export const MODES = [
   { value: 'ask', label: 'Ask before changes', description: 'Approve file edits and shell commands' },
   { value: 'read-only', label: 'Read only', description: 'Inspect files; no edits or shell commands' },
@@ -12,7 +14,7 @@ export const COMMANDS = [
   { name: '/key', args: '[name]', description: 'Choose a saved API key for this provider', group: 'Configure', aliases: [] },
   { name: '/keys', args: '[list|add|use|remove]', description: 'Manage this provider’s API keys', group: 'Configure', aliases: [] },
   { name: '/setup', args: '', description: 'Add a provider, endpoint, model, or API key', group: 'Configure', aliases: [] },
-  { name: '/hooks', args: '[list|add|enable|disable|remove]', description: 'Configure task and tool lifecycle shell hooks', group: 'Configure', aliases: [] },
+  { name: '/hooks', args: '[list|events|add|enable|disable|remove]', description: 'Browse lifecycle events and configure shell hooks', group: 'Configure', aliases: [] },
   { name: '/subagents', args: '[allow [read-only|auto-edit]|deny|show <id>|cancel <id>]', description: 'Authorize delegation and inspect background agents', group: 'Configure', aliases: ['/agents'] },
   { name: '/skills', args: '[list|show|use|off|add] [name/path]', description: 'Browse, activate, or import SKILL.md workflows', group: 'Configure', aliases: [] },
   { name: '/config', args: '[set <key> [value]]', description: 'Inspect or update harness and provider settings', group: 'Configure', aliases: [] },
@@ -71,7 +73,8 @@ export function commandCompletions(line, { providers = [], models = [], reasonin
   if (name === '/subagents') values = ['allow', 'allow read-only', 'allow auto-edit', 'deny', 'show', 'cancel'].map(value => ({ value }));
   if (name === '/plan') values = (running ? ['show'] : ['show', 'clear']).map(value => ({ value }));
   if (name === '/goal') values = ['status', 'pause', 'resume', 'clear'].map(value => ({ value }));
-  if (name === '/hooks') values = (running ? ['list'] : ['list', 'add', 'enable', 'disable', 'remove']).map(value => ({ value }));
+  if (name === '/hooks') values = (running ? ['list', 'events'] : ['list', 'events', 'add', 'enable', 'disable', 'remove']).map(value => ({ value }));
+  if (name === '/hooks' && !running && query.startsWith('add ')) values = [{ value: 'add', description: 'Choose a hook event and shell command' }, ...HOOK_CATALOG.map(item => ({ value: 'add ' + item.name + ' ', description: item.description }))];
   if (name === '/model') values = models.map(model => ({ value: `${model.provider}/${model.id}`, label: model.id, description: model.provider }));
   if (name === '/provider') values = providers.map(provider => typeof provider === 'string' ? { value: provider } : provider);
   if (name === '/model') values.push({ value: 'refresh', description: 'Refresh the 10-minute model cache and open the picker' });
@@ -94,8 +97,9 @@ export function commandCompletions(line, { providers = [], models = [], reasonin
     const action = query.split(' ')[0]; values = keys.map(key => ({ value: `${action} ${key}` }));
   }
   if (name === '/config') {
-    values = ['maxSteps', 'model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
+    values = ['maxSteps', 'model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
     if (query.startsWith('set maxSteps ')) values = [{ value: 'set maxSteps', description: 'Open the step-limit picker' }, ...['default', '30', '60', '100', '200', '500', '1000'].map(value => ({ value: 'set maxSteps ' + value }))];
+    if (query.startsWith('set routerAccount ')) values = ['auto', 'true', 'false'].map(value => ({ value: 'set routerAccount ' + value }));
     if (query.startsWith('set clientIdentity ')) values = ['auto', 'rodas', 'codex', 'claude-code'].map(value => ({ value: 'set clientIdentity ' + value }));
     if (query.startsWith('set userAgent ')) values = [{ value: 'set userAgent default', description: 'Restore the identity preset user agent' }];
   }

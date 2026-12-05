@@ -9,7 +9,7 @@ export class TerminalScreen {
     this.output.write('\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H');
     this.schedule();
   }
-  get headerHeight() { return (this.output.rows || 24) < 8 ? 1 : 3; }
+  get headerHeight() { const rows = this.output.rows || 24; return rows < 8 ? 1 : Math.min(this.ui.screenHeader?.().length || 3, Math.max(1, rows - 5)); }
   get height() { return Math.max(1, (this.output.rows || 24) - this.headerHeight); }
   get text() { return [...this.lines, this.partial].join('\n'); }
   region() { return new ScreenRegion(this); }

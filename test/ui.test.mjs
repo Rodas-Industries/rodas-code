@@ -8,6 +8,7 @@ import { MessageQueue } from '../src/queue.mjs';
 import { fileChange } from '../src/changes.mjs';
 import { wrapText } from '../src/transcript.mjs';
 import { THEMES, markdown, panel, activityRows, formatDuration, workSummary } from '../src/presentation.mjs';
+import { routerAccountHud } from '../src/router-account.mjs';
 
 function terminal(t, { columns = 84, rows = 24 } = {}) {
   const input = new PassThrough(), output = new PassThrough();
@@ -22,11 +23,45 @@ function terminal(t, { columns = 84, rows = 24 } = {}) {
 }
 const paint = () => new Promise(resolve => setImmediate(resolve));
 
+test('router account balances appear in the pinned header and composer and refresh without typing', async t => {
+  const term = terminal(t, { columns: 80 }); let balance = 12.5;
+  term.ui.accountHud = columns => routerAccountHud({ status: 'ready', data: { creditsEnabled: true, balance, quota: { account: { rpm: { limit: 100, used: 2, remaining: 98 }, rph: { limit: 1000, used: 5, remaining: 995 } } } } }, columns);
+  term.ui.status = () => 'router / fixture · ask';
+  term.ui.screenHeader = () => ['RODAS / 0.9.4', 'router / fixture', ...term.ui.accountHud(term.output.columns - 1), 'workspace'];
+  term.ui.startScreen(); const prompt = term.ui.prompt(); await paint();
+  assert.equal(term.ui.screen.headerHeight, 4);
+  assert.ok(term.ui.screen.prompt.lines.some(line => line.includes('Balance 12.5 cr')));
+  assert.ok((term.text().match(/Balance 12.5 cr/g) || []).length >= 2);
+  balance = 11; term.ui.inputControls.schedule(); term.ui.screen.schedule(); await paint(); await paint();
+  assert.ok(term.ui.screen.prompt.lines.some(line => line.includes('Balance 11 cr')));
+  term.type('keep my draft'); term.key('return'); assert.equal(await prompt, 'keep my draft');
+  assert.equal(term.ui.inputControls, undefined); term.ui.closeScreen();
+});
+
+test('account HUD keeps both quota periods visible on narrow terminals during work', async t => {
+  const term = terminal(t, { columns: 48, rows: 18 });
+  term.ui.accountHud = columns => routerAccountHud({ status: 'ready', data: { creditsEnabled: true, balance: 5, quota: { account: { rpm: { limit: 100, used: 2, remaining: 98 }, rph: { limit: 1000, used: 5, remaining: 995 } } } } }, columns);
+  term.ui.status = () => 'router / fixture · ask';
+  const controller = new AbortController(); const task = term.ui.startTaskInput({ controller, messages: () => [], onSubmit() {} }); await paint();
+  assert.ok(term.text().includes('Balance 5 cr'));
+  assert.ok(term.text().includes('RPM 98/100 left · RPH 995/1,000 left'));
+  term.type('unsent draft'); task.close(); await task.promise;
+  assert.equal(term.ui.draft, 'unsent draft');
+});
+
 test('Tab completion followed by Enter opens the step-limit picker without choosing a value', async t => {
   const term = terminal(t); term.ui.complete = commandCompletions;
   const result = term.ui.prompt();
   term.type('/config set maxS'); term.key('tab'); term.key('return');
   assert.equal((await result).trim(), '/config set maxSteps');
+});
+
+test('hook completion keeps the event picker reachable and completes native event names', async t => {
+  const term = terminal(t); term.ui.complete = commandCompletions;
+  const picker = term.ui.prompt(); term.type('/hooks ad'); term.key('tab'); term.key('return');
+  assert.equal((await picker).trim(), '/hooks add');
+  const event = term.ui.prompt(); term.type('/hooks add PreM'); term.key('tab'); term.key('return');
+  assert.equal((await event).trim(), '/hooks add PreModelRequest');
 });
 
 test('elapsed durations use readable minute and hour boundaries', () => {

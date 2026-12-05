@@ -11,6 +11,7 @@ import { newSession, saveSession, loadSession, listSessions, sessionMarkdown, ex
 import { workspaceDiff } from '../src/workspace.mjs';
 import { workspace, server, answer } from './helpers.mjs';
 import { manageDaemon, findActiveTask } from '../src/daemon-client.mjs';
+import { manageHooks } from '../src/hooks.mjs';
 
 async function environment(t) {
   const cwd = await workspace(t), home = await workspace(t);
@@ -37,6 +38,65 @@ function script(prompts, choices = [], answers = []) {
     async select(title, items, options) { selections.push({ title, items, options }); assert.ok(choices.length, 'Unexpected menu: ' + title); const value = choices.shift(); assert.ok(value === null || items.some(item => item.value === value), 'Invalid selection: ' + value); return value; },
   };
 }
+test('router HUD follows provider and key selection and exposes account details through status', async t => {
+  const { cwd, config } = await environment(t);
+  const requests = [];
+  const baseUrl = await server(t, (req, res) => {
+    requests.push({ url: req.url, key: req.headers.authorization });
+    assert.equal(req.url, '/v1/account');
+    const backup = req.headers.authorization === 'Bearer fixture-backup-secret';
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ object: 'account', creditsEnabled: true, balance: backup ? 7 : 2, availableBalance: backup ? 7 : 2, reservedCredits: 0, key: { creditLimit: null, creditsRemaining: null }, quota: { account: { rpm: { limit: 100, used: 12, remaining: 88, retryAfter: 0 }, rph: { limit: 1000, used: 80, remaining: 920, retryAfter: 0 } } } }));
+  });
+  config.profiles.alpha = { ...config.profiles.alpha, baseUrl, routerAccount: true };
+  upsertKey(config, 'alpha', 'primary', 'fixture-primary-secret'); upsertKey(config, 'alpha', 'backup', 'fixture-backup-secret');
+  await saveConfig(config); await saveCredentials(config);
+  const output = script([]); let step = 0;
+  const ready = async value => { for (let i = 0; i < 100 && !output.accountHud(200).join(' ').includes(value); i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.ok(output.accountHud(200).join(' ').includes(value)); };
+  output.prompt = async () => {
+    switch (step++) {
+      case 0: await ready('Balance 2 cr'); assert.ok(output.screenHeader().some(line => line.includes('RPM 88/100 left'))); return '/status';
+      case 1: return '/key backup';
+      case 2: await ready('Balance 7 cr'); return '/provider beta';
+      case 3: assert.deepEqual(output.accountHud(200), []); assert.ok(!output.screenHeader().some(line => line.includes('Balance'))); return '/provider alpha';
+      case 4: await ready('Balance 7 cr'); return '/config set routerAccount false';
+      case 5: assert.deepEqual(output.accountHud(200), []); return '/config set routerAccount true';
+      case 6: await ready('Balance 7 cr'); return '/exit';
+      default: throw new Error('Unexpected prompt');
+    }
+  };
+  await main(['--cwd', cwd], { ui: output });
+  assert.ok(requests.some(item => item.key === 'Bearer fixture-primary-secret'));
+  assert.ok(requests.some(item => item.key === 'Bearer fixture-backup-secret'));
+  assert.ok(output.logs.some(line => line.includes('account RPM: 12 used')));
+  assert.ok(!output.logs.some(line => line.startsWith('ERROR')), output.logs.join('\n'));
+  assert.ok(!output.logs.join(' ').includes('fixture-primary-secret'));
+});
+
+test('router account HUD follows inference key fallback and refreshes the settled balance', async t => {
+  const { cwd, config } = await environment(t); let spent = false, step = 0; const keys = [];
+  config.profiles.alpha = { ...config.profiles.alpha, routerAccount: true, baseUrl: await server(t, (req, res) => {
+    if (req.url === '/v1/account') {
+      keys.push(req.headers.authorization); res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ object: 'account', creditsEnabled: true, balance: spent ? 4 : 5, availableBalance: spent ? 4 : 5, quota: {} }));
+    } else if (req.headers.authorization === 'Bearer fixture-primary-secret') { res.writeHead(401, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Expired primary' } })); }
+    else { spent = true; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Task complete' }))); }
+  }) };
+  upsertKey(config, 'alpha', 'primary', 'fixture-primary-secret'); upsertKey(config, 'alpha', 'backup', 'fixture-backup-secret');
+  await saveConfig(config); await saveCredentials(config);
+  const output = script([]); output.tool = () => {}; output.result = () => {};
+  output.prompt = async () => {
+    if (step++ === 0) return 'Say hello';
+    for (let i = 0; i < 100 && !output.accountHud(200).join(' ').includes('Balance 4 cr'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.match(output.accountHud(200).join(' '), /Balance 4 cr/);
+    return step === 2 ? '/status' : '/exit';
+  };
+  await main(['--cwd', cwd], { ui: output, backgroundTasks: false });
+  assert.ok(keys.includes('Bearer fixture-backup-secret'));
+  assert.ok(output.logs.some(line => line.includes('Router account (backup)')));
+  assert.ok(!output.logs.some(line => line.startsWith('ERROR')), output.logs.join('\n'));
+});
+
 test('startup update consent uses the real CLI path once and slash controls persist without model requests', async t => {
   const { cwd, home } = await environment(t);
   const previousFetch = globalThis.fetch; let updateChecks = 0;
@@ -86,6 +146,80 @@ test('live /exit detaches and launch resume restores the running conversation wi
     const saved = await loadSession(result.sessionId, { ...config.profiles.alpha, name: 'alpha' }, cwd); assert.equal(saved.history.at(-1).text, 'Completed in daemon');
     assert.ok(![...ui.logs, ...resumed.logs].some(line => line.startsWith('ERROR')), [...ui.logs, ...resumed.logs].join('\n'));
   } finally { await manageDaemon('stop'); }
+});
+
+test('session hooks follow new, fork and resume transitions, including an immediate exit', async t => {
+  const { cwd, config } = await environment(t);
+  await writeFile(join(cwd, 'session-hook.cjs'), 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>require("node:fs").appendFileSync("hook-events.jsonl",raw));');
+  for (const event of ['SessionStart', 'SessionEnd']) await manageHooks('add ' + event + ' node session-hook.cjs');
+  const saved = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd); saved.title = 'Existing conversation'; await saveSession(saved);
+  const ui = script(['/new', '/fork Branch', '/resume ' + saved.id, '/exit']);
+  await main(['--cwd', cwd, '--permission', 'full-access'], { ui });
+  const events = (await readFile(join(cwd, 'hook-events.jsonl'), 'utf8')).trim().split(String.fromCharCode(10)).map(line => JSON.parse(line));
+  assert.deepEqual(events.map(event => [event.event, event.reason]), [['SessionStart', 'startup'], ['SessionEnd', 'new'], ['SessionStart', 'new'], ['SessionEnd', 'fork'], ['SessionStart', 'fork'], ['SessionEnd', 'switch'], ['SessionStart', 'resume'], ['SessionEnd', 'exit']]);
+  for (let index = 0; index < events.length; index += 2) assert.equal(events[index].sessionId, events[index + 1].sessionId);
+  assert.equal(events.at(-1).sessionId, saved.id);
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join(String.fromCharCode(10)));
+});
+
+test('canonical hook events run once in daemon tasks and the hook dashboard stays local', async t => {
+  const { cwd, config } = await environment(t);
+  await writeFile(join(cwd, 'lifecycle.cjs'), 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>require("node:fs").appendFileSync("hook-events.jsonl",raw));');
+  for (const event of ['SessionStart', 'SessionEnd', 'UserPromptSubmit', 'TaskStart', 'PreModelRequest', 'PostModelRequest', 'Stop']) await manageHooks('add ' + event + ' node lifecycle.cjs');
+  let requests = 0, submit;
+  config.profiles.alpha.baseUrl = await server(t, (req, res, payload) => {
+    requests++; assert.equal(submit('/hooks events', 'steer'), true);
+    assert.ok(!JSON.stringify(payload).includes('/hooks'));
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Completed once' })));
+  });
+  await saveConfig(config);
+  const ui = script(['Do the task', '/exit']);
+  ui.startTaskInput = options => { submit = options.onSubmit; return { resume() {}, pause() {}, close() {} }; };
+  try { await main(['--cwd', cwd, '--permission', 'full-access', '--no-tools'], { ui, backgroundTasks: true }); }
+  finally { await manageDaemon('stop'); }
+  const events = (await readFile(join(cwd, 'hook-events.jsonl'), 'utf8')).trim().split(String.fromCharCode(10)).map(line => JSON.parse(line));
+  assert.equal(requests, 1);
+  assert.deepEqual(events.map(event => event.event), ['SessionStart', 'UserPromptSubmit', 'TaskStart', 'PreModelRequest', 'PostModelRequest', 'Stop', 'SessionEnd']);
+  assert.ok(ui.logs.some(line => line.includes('Installed') && line.includes('PostCompact')));
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join(String.fromCharCode(10)));
+});
+
+test('detach runs SessionEnd without stopping the task or repeating request hooks on reconnect', async t => {
+  const { cwd, config } = await environment(t); let submit, response, requests = 0;
+  await writeFile(join(cwd, 'lifecycle.cjs'), 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>require("node:fs").appendFileSync("hook-events.jsonl",raw));');
+  for (const event of ['SessionStart', 'SessionEnd', 'PreModelRequest', 'PostModelRequest', 'Stop', 'Interrupt']) await manageHooks('add ' + event + ' node lifecycle.cjs');
+  config.profiles.alpha.baseUrl = await server(t, (req, res) => { requests++; response = res; submit('/exit', 'steer'); });
+  await saveConfig(config);
+  const first = script(['Keep working']);
+  first.startTaskInput = options => { submit = options.onSubmit; return { resume() {}, pause() {}, close() {} }; };
+  try {
+    const detached = await main(['--cwd', cwd, '--permission', 'full-access'], { ui: first, backgroundTasks: true });
+    assert.equal(detached.detached, true);
+    assert.equal((await findActiveTask(detached.sessionId, cwd)).status, 'running');
+    const timer = setTimeout(() => { response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify(answer('responses', { text: 'Finished in background' }))); }, 500);
+    t.after(() => clearTimeout(timer));
+    const resumed = script(['/exit']);
+    await main(['--cwd', cwd, '--resume', detached.sessionId], { ui: resumed, backgroundTasks: true });
+    const events = (await readFile(join(cwd, 'hook-events.jsonl'), 'utf8')).trim().split(String.fromCharCode(10)).map(line => JSON.parse(line));
+    assert.equal(requests, 1);
+    for (const event of ['PreModelRequest', 'PostModelRequest', 'Stop']) assert.equal(events.filter(item => item.event === event).length, 1);
+    assert.equal(events.filter(item => item.event === 'SessionStart').length, 2); assert.equal(events.filter(item => item.event === 'SessionEnd').length, 2);
+    assert.ok(events.some(item => item.event === 'SessionEnd' && item.reason === 'disconnect' && item.detached));
+    assert.ok(!events.some(item => item.event === 'Interrupt'));
+    assert.ok(![...first.logs, ...resumed.logs].some(line => line.startsWith('ERROR')));
+  } finally { await manageDaemon('stop'); }
+});
+
+test('failed SessionStart hooks prevent work and failed SessionEnd hooks do not block exit', async t => {
+  const { cwd } = await environment(t);
+  await manageHooks('add SessionStart node -e "process.exit(7)"');
+  const first = script(['/exit']);
+  await assert.rejects(main(['--cwd', cwd, '--permission', 'full-access'], { ui: first }), /Hook exited 7/);
+  await manageHooks('remove 1'); await manageHooks('add SessionEnd node -e "process.exit(9)"');
+  const second = script(['/exit']);
+  const result = await main(['--cwd', cwd, '--permission', 'full-access'], { ui: second });
+  assert.ok(result.sessionId); assert.ok(second.logs.some(line => line.startsWith('ERROR SessionEnd hook failed:')));
+  assert.ok(second.logs.some(line => line.includes('rodas --resume ' + result.sessionId)));
 });
 
 test('new configurations use the hosted Rodas Router endpoint', () => {

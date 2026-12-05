@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.3';
+export const VERSION = '0.9.4';
 export const DEFAULT_MAX_STEPS = 30;
 export function validateMaxSteps(value, label = 'maxSteps') {
   if (!Number.isInteger(value) || value < 1 || value > 1000) throw new Error(`${label} must be an integer from 1 to 1000.`);
@@ -120,6 +120,7 @@ export function withRuntimeCredentials(profile, candidates) {
   return { ...profile, ignoreGlobalKey: true, apiKeyEnv: undefined, keyOverride: undefined, activeKey: candidates[0].name, [PROFILE_KEYS]: candidates.map(item => ({ name: item.name, value: item.key })) };
 }
 export function validateProfile(profile) {
+  if (profile.routerAccount !== undefined && typeof profile.routerAccount !== 'boolean') throw new Error('routerAccount must be true, false, or auto.');
   validateReasoningConfig(profile);
   if (profile.clientIdentity !== undefined && !['auto', 'rodas', 'codex', 'claude-code'].includes(profile.clientIdentity)) throw new Error('clientIdentity must be auto, rodas, codex, or claude-code.');
   if (profile.userAgent !== undefined && (typeof profile.userAgent !== 'string' || !/^[\x20-\x7e]{1,512}$/.test(profile.userAgent) || !profile.userAgent.trim())) throw new Error('userAgent must contain 1 to 512 printable ASCII characters. Use default to reset it.');

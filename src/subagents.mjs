@@ -17,8 +17,8 @@ export function subagentPrompt(session) {
   return session.subagentPermission && session.subagentPermission !== 'disabled' && !session.isSubagent ? '\n\nThe user enabled subagents (' + session.subagentPermission + '). Delegate focused independent tasks only when useful. Give each a self-contained task. Use wait_agent to inspect reports, verify findings, and integrate work. Subagents share files; avoid overlapping edits. You remain responsible for the final result.' : '\n\nSubagent delegation is disabled. Only the user can enable it with /subagents allow. Do not attempt delegation through shell, MCP, or another workaround.';
 }
 export class SubagentHub {
-  constructor({ session, profile, cwd, getMode, signal, run, persist, onEvent = () => {} }) {
-    Object.assign(this, { session, profile, cwd, getMode, signal, run, persist, onEvent }); this.jobs = new Map(); this.spawned = 0;
+  constructor({ session, profile, cwd, getMode, signal, run, persist, onEvent = () => {}, onLifecycle = async () => {} }) {
+    Object.assign(this, { session, profile, cwd, getMode, signal, run, persist, onEvent, onLifecycle }); this.jobs = new Map(); this.spawned = 0;
   }
   async execute(name, args) {
     try {
@@ -62,6 +62,8 @@ export class SubagentHub {
       try {
         if (!['read-only', 'auto-edit'].includes(this.session.subagentPermission)) throw new Error('Subagent permission was revoked before starting.');
         controller.signal.throwIfAborted();
+        await this.onLifecycle('SubagentStart', { subagent: { id: child.id, name: child.name, task: child.task, status: child.status } });
+        controller.signal.throwIfAborted();
         const answer = await this.run({ profile: this.profile, session: childSession, cwd: this.cwd, prompt: 'Subagent task from the parent agent. Report concrete findings, changes and verification. You cannot delegate.\n\n' + task, mode: childMode(), getMode: childMode, maxSteps: 20, signal: controller.signal, hooks: [],
           mcp: { definitions: [], connect: async () => {}, has: () => false },
           persist: async state => { child.usage = structuredClone(state.usage); child.history = structuredClone(state.history); await this.persist(this.session); },
@@ -72,6 +74,8 @@ export class SubagentHub {
       finally {
         child.finishedAt = new Date().toISOString(); child.activity = ''; job.done = true; this.signal?.removeEventListener('abort', abort);
         this.session.usage.input += childSession.usage.input; this.session.usage.output += childSession.usage.output;
+        try { await this.onLifecycle('SubagentStop', { subagent: { id: child.id, name: child.name, status: child.status, report: child.report, error: child.error, usage: child.usage } }); }
+        catch (error) { if (child.status !== 'cancelled') child.status = 'error'; child.error = (child.error ? child.error + '\n' : '') + 'Subagent stop hook failed: ' + error.message; }
         try { await this.persist(this.session); } catch (error) { child.status = 'error'; child.error = 'Unable to save subagent result: ' + error.message; }
         notify({ id: child.id, name: child.name, status: child.status, report: child.report, error: child.error });
       }

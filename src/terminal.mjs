@@ -121,6 +121,7 @@ export function readKeys(ui, { render, keypress, commit = () => {}, bracketedPas
     const finish = (result, error) => {
       if (finished) return; finished = true;
       if (scheduled) clearImmediate(scheduled);
+      if (ui.inputControls?.schedule === schedule) ui.inputControls = undefined;
       stopKeys(); ui.input.removeListener('end', onEnd); ui.input.removeListener('error', onError);
       ui.output.removeListener('resize', schedule);
       region.clear();
@@ -137,6 +138,6 @@ export function readKeys(ui, { render, keypress, commit = () => {}, bracketedPas
     ui.input.setRawMode(true); ui.input.resume();
     if (bracketedPaste) ui.output.write('\x1b[?2004h');
     redraw();
-    if (!finished) { try { onReady?.({ finish, clear: () => region.clear(), redraw, schedule }); } catch (error) { finish(null, error); } }
+    if (!finished) { try { ui.inputControls = { schedule }; onReady?.({ finish, clear: () => region.clear(), redraw, schedule }); } catch (error) { finish(null, error); } }
   });
 }

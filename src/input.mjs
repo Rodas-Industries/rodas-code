@@ -136,6 +136,7 @@ export function compose(ui, { complete = () => [], status = '', indicator = '●
         lines.push(ui.muted('  ↑↓ choose  Tab complete  Enter run  Esc dismiss  · ' + (selected + 1) + '/' + suggestions.length));
       } else {
         lines.push('  ' + ui.c('36', single(typeof indicator === 'function' ? indicator() : indicator)) + ui.muted(' ' + (single(typeof status === 'function' ? status() : status) || 'Ready') + (pasted ? ' · pasting' : '')));
+        if (history && !masked) for (const line of ui.accountHud?.(columns - 4) || []) lines.push(ui.muted('    ' + single(line)));
         if (hint) lines.push(ui.muted('  ' + hint));
         else if (history && !value()) lines.push(ui.muted('  / commands   Shift+Tab plan/edit   Wheel/PgUp/PgDn scroll'));
       }

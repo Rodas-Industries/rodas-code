@@ -6,10 +6,22 @@ Rodas is a terminal coding agent with file editing, shell tools, MCP, and persis
 
 Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with the official MCP SDK for external tools. No build step.
 
+## in 0.9.4
+
+- API-key balance and personal RPM/RPH quotas from Rodas Router in the pinned header and bottom HUD, with background refresh and a detailed `/status` breakdown.
+- Tracks the selected provider and API key, including key fallback, and handles unavailable endpoints and missing permissions without interrupting work.
+
+The router HUD shows spendable account credits after active reservations and the smallest remaining personal RPM/RPH allowance across applicable account, group, and client-profile quotas. Key spending caps appear when configured, and `/status` shows the full breakdown, retry timing, and last check. Credits retain up to six decimal places. Site-wide and model-specific limits are outside the router's account snapshot.
+
+Account checks run in the background at startup, after changing providers or keys, after tasks finish, and every 30 seconds. Checks have a four-second timeout and back off on errors. Previous values are marked stale after a failed refresh. The API key needs the router's **View balance and quota** (`account_read`) permission. Shared gateway keys have no personal wallet.
+
+The hosted router and profiles created from the Rodas Router preset are detected automatically. For a custom router profile, use `/config set routerAccount true`. Use `/config set routerAccount false` to disable account checks, or `/config set routerAccount auto` to restore detection. The CLI calls `GET <baseUrl>/account` with the selected credential and does not save balance data to disk.
+
 ## in 0.9.3
 
 - Mouse-wheel history scrolling while idle or working, stable scrollback during new output, and enhanced keyboard support for Page Up/Page Down.
 - Saved step limits configurable inside Rodas, with an arrow-key picker, custom values, and a temporary command-line override.
+- A built-in lifecycle hook catalog with installed/enabled counts, interactive setup, and events for sessions, prompts, requests, tools, approvals, compaction, subagents, completion, and cancellation.
 
 ## in 0.9.2
 
@@ -30,7 +42,7 @@ Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with t
 - Broader workspace search and detection of repeated tool loops that make no progress.
 
 ~~~text
-◆ Rodas v0.9.3  coding agent
+◆ Rodas v0.9.4  coding agent
 
   your-model-alias · rodas · responses
   ~/work/my-project
@@ -97,7 +109,7 @@ Build a shareable npm tarball:
 
 ~~~sh
 npm pack
-npm install --global ./rodas-cli-0.9.3.tgz
+npm install --global ./rodas-cli-0.9.4.tgz
 ~~~
 
 `npm pack` runs syntax checks and the test suite first. The tarball contains the executable, source modules, README, license, and dependency declarations. npm installs its MCP SDK dependencies automatically. It includes no local configuration, tests, or credentials. You can share this tarball directly.
@@ -139,14 +151,14 @@ For maintainers: push the project, then publish a GitHub release tagged `v<packa
 To publish and test an update:
 
 1. Push the versioned code and `.github/workflows/release.yml` to `Rodas-Industries/rodas-cli`.
-2. On GitHub, open **Releases**, choose **Create a new release** or **Draft a new release**, and create a tag matching the package version, such as `v0.9.3`, from that commit. Mark `0.x` releases as prereleases. For preview versions after 1.0, use a prerelease suffix such as `v1.1.0-beta.1` and mark the release as a prerelease. Publish stable versions such as `v1.0.0` with the prerelease option unchecked.
-3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.3.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
+2. On GitHub, open **Releases**, choose **Create a new release** or **Draft a new release**, and create a tag matching the package version, such as `v0.9.4`, from that commit. Mark `0.x` releases as prereleases. For preview versions after 1.0, use a prerelease suffix such as `v1.1.0-beta.1` and mark the release as a prerelease. Publish stable versions such as `v1.0.0` with the prerelease option unchecked.
+3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.4.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
 4. From an older installed CLI, run `rodas update check`. This checks immediately, bypassing the daily startup interval, and leaves the installation unchanged.
 5. Run `rodas update` to test downloading, verifying, and installing that release, then run `rodas --version` to confirm the installed version.
 
 Publishing to npm is separate and is not required for GitHub updates. If GitHub Actions is unavailable, you can run `npm pack`, calculate the archive's SHA256, and attach the archive and a `SHA256SUMS` file to the release yourself. Each checksum line must contain the hash, two spaces, and the archive filename.
 
-The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.3.tgz`. Later preview releases can then be discovered through the updater.
+The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.4.tgz`. Later preview releases can then be discovered through the updater.
 
 ## Start with Rodas Router
 
@@ -354,7 +366,7 @@ Use /thinking to toggle thinking previews, or /thinking on, /thinking off, and /
 
 Thinking events are supported for Anthropic Messages, Responses, compatible Chat Completions providers that return reasoning_content or reasoning, and both native Gemini protocols. Responses requests with a configured reasoning effort request an automatic reasoning summary. Gemini Interactions requests automatic thought summaries, and generateContent requests thoughts when a native thinking configuration is set. A provider that exposes no readable thinking still gets the animated waiting indicator. Daemon reconnects restore the current activity and available thinking preview without starting another generation.
 
-Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.3 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. While browsing earlier output, the live response preview makes room for history. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
+Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.4 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. While browsing earlier output, the live response preview makes room for history. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
 
 Press **Shift+Tab** to switch between **Edit** and the visibly marked **Plan mode**, including while working. You can also use /task-mode plan or /task-mode edit. Plan mode enforces read-only file inspection: file writes, shell commands, MCP calls, and shell hooks are blocked even with full-access permissions. Switching modes affects the next tool boundary. The mode is saved with the conversation. In Edit mode the agent can still maintain a plan with update_plan without asking you to switch modes.
 
@@ -457,21 +469,48 @@ Goals survive saving, resuming, compaction, forks, and model/provider changes. R
 
 ## Lifecycle hooks
 
-Hooks run your shell commands on `task.start`, `tool.before`, `tool.after`, `task.end`, or `task.error`. Configure them in the conversation:
+`/hooks` shows the built-in event catalog with **Installed** and **Active** counts for every event, including events with no commands configured. Active means enabled; effective permissions and Plan mode can still prevent execution. `/hooks add` opens an arrow-key event picker and asks for a shell command. You can also configure hooks directly:
 
 ~~~text
-/hooks add task.end node scripts/notify.cjs
+/hooks add Stop node scripts/notify.cjs
+/hooks add PreToolUse node scripts/check-tool.cjs
 /hooks list
+/hooks events
 /hooks disable 1
 /hooks enable 1
 /hooks remove 1
 ~~~
 
-Each command receives one JSON object on stdin containing `event`, `cwd`, `sessionId`, `model`, and `provider`. Task start includes `prompt`; tool events include `call` (name, ID, arguments), and tool.after includes `result`; task.end includes the saved goal; task.error includes the error message. Hook output is visible in the transcript. A hook's stdout is informational and does not become model instructions.
+| Event | When it runs | Extra stdin fields |
+| --- | --- | --- |
+| `SessionStart` | A conversation is opened, created, forked, or resumed | `reason` |
+| `SessionEnd` | The CLI leaves or disconnects from a conversation | `reason`, `detached` |
+| `UserPromptSubmit` | Before a new message or steering message reaches the model | `prompt`, `source` |
+| `PreToolUse` | Before an actual tool execution | `call` |
+| `PermissionRequest` | Before asking the user to approve a tool | `kind`, `summary`, `mode` |
+| `PostToolUse` | After the tool result is saved | `call`, `result` |
+| `PreModelRequest` | Before an agent or compaction model request | `purpose`, `step`, `inputItems` |
+| `PostModelRequest` | After that request succeeds, fails, or is cancelled | Request fields plus `status`, `elapsedMs`, `response` or `error` |
+| `PreCompact` | Before context is actually summarized | `trigger`, `before` |
+| `PostCompact` | After the compacted context is saved | `trigger`, `before`, `after` |
+| `SubagentStart` | Before an authorized child agent starts | `subagent` |
+| `SubagentStop` | After a child finishes, fails, or is cancelled | `subagent` |
+| `Stop` | Before a task finishes successfully | `goal` |
+| `Interrupt` | The running task is cancelled | `reason`, `error` |
+| `TaskStart` | A task starts, including continuation | `prompt` when present |
+| `TaskError` | A task fails, excluding cancellation | `error` |
 
-Hooks are stored in the user-owned `~/.rodas/hooks.json` (or `RODAS_HOME`) as `{ "version": 1, "hooks": [{ "event": "task.end", "command": "node scripts/notify.cjs", "enabled": true, "timeoutMs": 10000 }] }`. Commands run in the current workspace and follow its effective shell permission mode: read-only denies them; ask/auto-edit request approval; full-access allows them. Rodas does not discover or execute hook commands from repository files. Edits take effect on the next task. `/hooks list` is available while working.
+Each command receives one JSON object on stdin containing `event`, canonical `hookEventName`, `cwd`, `sessionId`, `model`, and `provider`, plus the event-specific fields above. Model events describe logical requests; transport retries belong to the same request. Compaction requests have `purpose: "compaction"`; ordinary requests use `"task"`. Hook payloads exclude API credentials, request headers, and native reasoning data. Hook output is visible in the transcript. Stdout is informational and does not become model instructions or grant permissions.
 
-Hooks run sequentially, with a default 10-second timeout, configurable from 100 milliseconds to 120 seconds, and a 64 KB output limit. A failing tool.before hook prevents that tool and the remaining batch from executing. A failing tool.after hook preserves the tool's actual result and stops subsequent calls. Failures are visible, and every accepted native call retains a matching result for resume. Cancellation terminates the current hook's process tree where the operating system permits; task.error hooks are skipped on cancellation. Failure of an error hook does not replace the original task error. Manual compaction does not run task hooks.
+Hooks are stored in the user-owned `~/.rodas/hooks.json` (or `RODAS_HOME`) as `{ "version": 1, "hooks": [{ "event": "Stop", "command": "node scripts/notify.cjs", "enabled": true, "timeoutMs": 10000 }] }`. Existing `task.start`, `tool.before`, `tool.after`, `task.end`, and `task.error` names remain supported as aliases for `TaskStart`, `PreToolUse`, `PostToolUse`, `Stop`, and `TaskError`. The original stored name remains in `event`; `hookEventName` always uses the catalog name.
+
+Commands run in the current workspace and follow its effective shell permission mode: read-only denies them; ask/auto-edit request approval; full-access allows them. Plan mode suppresses shell hooks. Permission hooks do not run recursively for approval of hook commands. Rodas does not discover or execute hook commands from repository files. Task hook changes take effect on the next task; session hooks load the latest configuration when attaching or leaving. `/hooks list` and `/hooks events` are available while working. `rodas hooks` exposes the same catalog from the shell without requiring provider setup.
+
+Hooks run sequentially, with a default 10-second timeout, configurable from 100 milliseconds to 120 seconds, and a 64 KB output limit. A failing `PreToolUse` hook prevents that tool and the remaining batch from executing. A failing `PostToolUse` hook preserves the tool's actual result and stops subsequent calls. A failing `PreModelRequest` hook prevents inference. A failing `PostModelRequest` hook after a successful request preserves the assistant response and token usage, pairs proposed tools with skipped results, and stops the task. Failures while observing an already failed request do not replace the original error. A failing `PreCompact` hook preserves the previous history; a failing `PostCompact` hook retains the committed summary and its archive. Manual compaction runs compaction and request hooks, without task-start or Stop hooks.
+
+Cancellation terminates the current hook's process tree where the operating system permits. `Interrupt` and cancellation-related `PostModelRequest`/`SubagentStop` hooks use fresh, bounded cleanup signals. Cleanup hooks and `SessionEnd` hooks cannot request new approval, so their shell commands require effective full access. Each cleanup event has a two-second total execution window. Errors remain visible and do not replace the original cancellation or prevent disconnecting. `SessionEnd` means the CLI is leaving the conversation; it does not stop a detached daemon task. Forcefully killing a process cannot guarantee session cleanup hooks.
+
+Subagent lifecycle hooks execute in the parent under its permissions, while child agents do not inherit shell hooks or gain shell/delegation access from them. A failing `SubagentStart` hook prevents child inference and records the child failure.
 
 ## Conversations
 

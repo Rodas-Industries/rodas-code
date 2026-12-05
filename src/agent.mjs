@@ -39,36 +39,55 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
   const buildSystem = async () => await systemPrompt(cwd, { mode: getMode(), session }) + skills.prompt(session, noTools) + planPrompt(session) + subagentPrompt(session);
   let system = await buildSystem();
   const checkpoints = checkpointStore || new CheckpointStore({ session, cwd, persist });
-  const tools = new WorkspaceTools({ cwd, mode, getMode, checkpoints, approve, signal, onPermissionStart, onPermissionEnd });
+  let emitHook;
+  const permissionOptions = { cwd, mode, getMode, approve, signal, onPermissionStart, onPermissionEnd };
+  const tools = new WorkspaceTools({ ...permissionOptions, checkpoints, beforePermission: payload => emitHook('PermissionRequest', payload) });
+  const hookTools = new WorkspaceTools(permissionOptions);
+  const cleanupTools = new WorkspaceTools({ cwd, mode, getMode });
   const permit = async (kind, summary) => { await waitPermissions(); return tools.permit(kind, summary); };
-  const runner = new HookRunner({ cwd, hooks: hooks ?? (await loadHooks()).hooks, permit, signal, onHook });
-  const emitHook = (event, extra = {}) => taskMode(session) === 'plan' ? Promise.resolve() : runner.emit(event, { sessionId: session.id, model: profile.model, provider: profile.name, ...extra });
+  const runner = new HookRunner({ cwd, hooks: hooks ?? (await loadHooks()).hooks, permit: async (kind, summary) => { await waitPermissions(); return hookTools.permit(kind, summary); }, signal, onHook });
+  const cleanupSignal = () => AbortSignal.timeout(2000);
+  emitHook = (event, extra = {}, cleanup = false) => taskMode(session) === 'plan' ? Promise.resolve() : runner.emit(event, { sessionId: session.id, model: profile.model, provider: profile.name, ...extra }, cleanup ? { signal: cleanupSignal(), permit: (kind, summary) => cleanupTools.permit(kind, summary) } : undefined);
+  const observeHook = async (event, payload, cleanup = false) => { try { await emitHook(event, payload, cleanup); return true; } catch { return false; } };
+  hub.onLifecycle = (event, payload) => emitHook(event, payload, signal?.aborted);
+  const modelHookErrors = new WeakMap();
+  const requestModel = async (options, purpose = 'task') => {
+    const payload = { purpose, step: session.run?.step || 0, inputItems: options.history.length };
+    await emitHook('PreModelRequest', payload);
+    const started = Date.now(); let answer;
+    try { answer = await complete(options); }
+    catch (error) { await observeHook('PostModelRequest', { ...payload, status: signal?.aborted ? 'cancelled' : 'error', error: error.message, elapsedMs: Date.now() - started }, signal?.aborted); throw error; }
+    try { await emitHook('PostModelRequest', { ...payload, status: 'success', elapsedMs: Date.now() - started, response: { text: answer.text, calls: answer.calls, usage: answer.usage, truncated: answer.truncated } }); }
+    catch (error) { if (purpose !== 'task') throw error; modelHookErrors.set(answer, error); }
+    return answer;
+  };
   if (prompt !== undefined) session.history.push({ role: 'user', text: prompt });
   await persist(session);
-  if (!noTools && taskMode(session) !== 'plan') await mcp.connect({ signal, permit, onStatus: onMcpStatus });
   let previousTaskMode = taskMode(session);
   const toolDefinitions = () => noTools ? [] : [...TOOL_DEFINITIONS.filter(tool => (!session.isSubagent || tool.name !== 'run_command') && (taskMode(session) !== 'plan' || !['write_file', 'edit_file', 'run_command'].includes(tool.name))), SKILL_TOOL, PLAN_TOOL, ...(!session.isSubagent ? [QUESTION_TOOL] : []), ...(session.goal ? [GOAL_TOOL] : []), ...(!session.isSubagent && session.subagentPermission && session.subagentPermission !== 'disabled' ? SUBAGENT_TOOLS : []), ...(taskMode(session) === 'plan' ? [] : mcp.definitions)];
   const definitions = toolDefinitions();
   let lastBatch, repeatedBatches = 0;
-  const compact = force => compactSession({ profile, session, system, tools: definitions, signal, fetcher, persist, onCompact, force });
+  const compact = force => compactSession({ profile, session, system, tools: definitions, signal, fetcher, persist, onCompact, force, request: options => requestModel(options, 'compaction'), beforeCompact: payload => emitHook('PreCompact', payload), afterCompact: payload => emitHook('PostCompact', payload) });
   let steering = [];
   const collectSteering = () => { if (!signal?.aborted) steering.push(...takeSteering()); };
   const applySteering = async () => {
     collectSteering();
     if (!steering.length) return false;
-    for (const item of steering) { session.history.push({ role: 'user', text: item.text }); await skills.mentions(item.text, session, onSkill); }
+    for (const item of steering) { session.history.push({ role: 'user', text: item.text }); await persist(session); await emitHook('UserPromptSubmit', { prompt: item.text, source: 'steering' }); await skills.mentions(item.text, session, onSkill); }
     await persist(session);
     for (const item of steering) onSteering(item);
     steering = []; return true;
   };
-  if (compactOnly) {
-    const changed = await compact(true);
-    onContext(contextInfo({ profile, session, system, tools: definitions }));
-    return { compacted: changed };
-  }
   try {
+    if (compactOnly) {
+      const changed = await compact(true);
+      onContext(contextInfo({ profile, session, system, tools: definitions }));
+      return { compacted: changed };
+    }
     session.run = { status: 'running', startedAt: new Date().toISOString(), step: 0 }; await persist(session);
+    if (prompt !== undefined) await emitHook('UserPromptSubmit', { prompt, source: 'message' });
     await emitHook('task.start', { prompt });
+    if (!noTools && taskMode(session) !== 'plan') await mcp.connect({ signal, permit, onStatus: onMcpStatus });
     for (let step = 0; step < maxSteps; step++) {
       signal?.throwIfAborted();
       await waitPermissions();
@@ -83,7 +102,7 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
       if (context.used > context.budget) throw new Error('The remaining context exceeds the input budget after compaction. Increase contextWindow, lower maxTokens, or use /new.');
       onStep(step);
       session.run.step = step + 1;
-      const answer = await complete({ profile, history: session.history, tools: definitions, system, signal, onText, onThinking, onActivity, onDiagnostics, fetcher });
+      const answer = await requestModel({ profile, history: session.history, tools: definitions, system, signal, onText, onThinking, onActivity, onDiagnostics, fetcher });
       if (answer.truncated) throw new Error('Model output reached its token limit. Increase maxTokens in your profile and retry. No tool calls from this response were executed.');
       if (!answer.text && !answer.calls.length) throw new Error('The model returned no text or tool calls. Try increasing maxTokens or use another model.');
       if (noTools && answer.calls.length) throw new Error('The model requested tools while tools are disabled.');
@@ -94,7 +113,7 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
       recordContext(session, profile, context, answer.usage);
 
       await persist(session);
-      let batchError;
+      let batchError = modelHookErrors.get(answer);
       for (const call of answer.calls) {
 
         let result;
@@ -149,10 +168,11 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
     }
     throw new Error(`Reached the ${maxSteps}-step limit. Progress is saved; use /continue or resume the session to continue.`);
   } catch (error) {
-    if (session.run) { session.run.status = signal?.aborted ? 'cancelled' : 'error'; session.run.error = error.message; session.run.finishedAt = new Date().toISOString(); }
+    if (!compactOnly && session.run) { session.run.status = signal?.aborted ? 'cancelled' : 'error'; session.run.error = error.message; session.run.finishedAt = new Date().toISOString(); }
     await persist(session);
     if (session.goal?.status === 'active') { session.goal.status = 'paused'; await persist(session); onGoal(session.goal); }
-    if (!signal?.aborted) { try { await emitHook('task.error', { error: error.message }); } catch (hookError) { onHook({ event: 'task.error', error: hookError.message }); } }
+    if (signal?.aborted) await observeHook('Interrupt', { error: error.message, reason: signal.reason?.message || 'Cancelled' }, true);
+    else await observeHook('task.error', { error: error.message });
     throw error;
   }
 }

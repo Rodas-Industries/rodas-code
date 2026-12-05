@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises';
 import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION, clientIdentity, DEFAULT_MAX_STEPS, validateMaxSteps, resolveMaxSteps } from './config.mjs';
 import { discoverModels, checkedFetch } from './providers.mjs';
 import { UI, clean } from './ui.mjs';
+import { RouterAccount, routerAccountHud, routerAccountDetails } from './router-account.mjs';
 import { newSession, saveSession, listSessions, loadSession, forkSession, exportSession, switchSessionProfile } from './session.mjs';
 import { runAgent, systemPrompt } from './agent.mjs';
 import { contextInfo, contextLabel } from './context.mjs';
@@ -16,7 +17,7 @@ import { McpHub, manageMcp, splitCommand, loadMcpConfig } from './mcp.mjs';
 import { MessageQueue } from './queue.mjs';
 import { SkillLibrary, SKILL_TOOL, installSkill } from './skills.mjs';
 import { GOAL_TOOL, manageGoal } from './goals.mjs';
-import { manageHooks } from './hooks.mjs';
+import { manageHooks, loadHooks, HookRunner } from './hooks.mjs';
 import { choosePermission } from './permissions.mjs';
 import { managePlan, PLAN_TOOL, planPrompt } from './plan.mjs';
 import { subagentSummary, SUBAGENT_TOOLS, subagentPrompt } from './subagents.mjs';
@@ -41,6 +42,7 @@ const HELP = `
     rodas keys [add|use|remove]     Manage named API keys for a provider
     rodas mcp [add|list|test]       Set up local or hosted MCP tool servers
     rodas skills [list|show|add]   Discover or import SKILL.md workflows
+    rodas hooks [list|events|add]   Browse or configure lifecycle hooks
     rodas models                   Show models across all saved providers
     rodas doctor                   Check configuration and connectivity
     rodas update [check|on|off|status] Manage GitHub updates
@@ -73,7 +75,7 @@ const HELP = `
   --permission overrides and saves the mode. File reads are sent to the API.
   full-access permits unsandboxed shell commands without approval.
 `;
-const COMMANDS = new Set(['setup', 'skills', 'keys', 'models', 'doctor', 'profiles', 'providers', 'config', 'sessions', 'tasks', 'stop', 'daemon', 'update', 'exec', 'help']);
+const COMMANDS = new Set(['setup', 'skills', 'hooks', 'keys', 'models', 'doctor', 'profiles', 'providers', 'config', 'sessions', 'tasks', 'stop', 'daemon', 'update', 'exec', 'help']);
 export function parseArgs(argv) {
   if (argv[0] === 'mcp') return { command: 'mcp', flags: {}, args: argv.slice(1) };
   const flags = {}, positionals = [];
@@ -141,17 +143,17 @@ async function doctor(profile, cwd, ui) {
 function editConfig(config, args, name = config.activeProfile) {
   if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown provider: ${name}`);
   const [action, key, ...rest] = args;
-  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <maxSteps|model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|clientIdentity|userAgent> <value>');
+  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <maxSteps|model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|routerAccount|clientIdentity|userAgent> <value>');
   if (key === 'maxSteps') {
     const value = rest.join(' ');
     if (value === 'default') delete config.maxSteps;
     else config.maxSteps = validateMaxSteps(Number(value));
     return;
   }
-  if (!['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
+  if (!['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
   const value = rest.join(' ');
-  if (key === 'responsesInclude' && !['auto', 'true', 'false'].includes(value)) throw new Error('responsesInclude must be auto, true, or false.');
-  const profile = { ...config.profiles[name], [key]: ['maxTokens', 'contextWindow', 'thinkingBudget'].includes(key) ? Number(value) : key === 'responsesInclude' ? value === 'auto' ? undefined : value === 'true' : value };
+  if (['responsesInclude', 'routerAccount'].includes(key) && !['auto', 'true', 'false'].includes(value)) throw new Error(key + ' must be auto, true, or false.');
+  const profile = { ...config.profiles[name], [key]: ['maxTokens', 'contextWindow', 'thinkingBudget'].includes(key) ? Number(value) : ['responsesInclude', 'routerAccount'].includes(key) ? value === 'auto' ? undefined : value === 'true' : value };
   if (key === 'reasoning' && value === 'off') delete profile.reasoning;
   if (key === 'userAgent' && value === 'default') delete profile.userAgent;
   validateProfile(profile); config.profiles[name] = profile;
@@ -181,15 +183,18 @@ export async function main(argv = process.argv.slice(2), { ui: suppliedUI, backg
   const ui = suppliedUI || new UI();
   const mcp = new McpHub({ cwd: resolve(flags.cwd || process.cwd()) });
   const leases = new SessionLeases();
+  const lifecycle = {};
   let interrupting = false;
   const onInterrupt = async () => {
     if (interrupting) return; interrupting = true;
+    await lifecycle.close?.('interrupt');
     await mcp.close(); await leases.close(); ui.closeScreen?.(); restore(); ui.line(); process.exit(130);
   };
   const restore = process.stdin.isTTY && command !== 'exec' && !flags.json && !flags.help && !flags.version ? ui.enterTerminal?.({ onInterrupt }) || (() => {}) : () => {};
   let result;
-  try { result = await start(argv, { ui, mcp, leases, backgroundTasks, updates }); return result; }
+  try { result = await start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycle }); return result; }
   finally {
+    await lifecycle.close?.();
     try { await mcp.close(); await leases.close(); }
     finally {
       ui.closeScreen?.(); restore();
@@ -202,7 +207,7 @@ export async function main(argv = process.argv.slice(2), { ui: suppliedUI, backg
     }
   }
 }
-async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
+async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycle }) {
   const { flags, command, args } = parseArgs(argv);
   if (flags.help || command === 'help') { process.stdout.write(HELP); return; }
   if (flags.version) { process.stdout.write(`rodas-cli ${VERSION}\n`); return; }
@@ -212,6 +217,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
     return;
   }
   if (command === 'mcp') return manageMcp(args, ui);
+  if (command === 'hooks') { ui.info(await manageHooks(args.join(' '), { ui: process.stdin.isTTY ? ui : undefined })); return; }
   if (command === 'daemon') { ui.line(await manageDaemon(args[0])); return; }
   if (command === 'tasks') { const tasks = await activeTasks(); if (flags.json) process.stdout.write(JSON.stringify(tasks) + '\n'); else if (!tasks.length) ui.info('No daemon tasks.'); else for (const task of tasks) ui.line(task.id + ' · ' + task.status + ' · ' + task.title + '\n  ' + task.cwd); return; }
   if (command === 'stop') { const task = await stopTask(args[0]); ui.info('Cancellation requested for ' + task.id); return; }
@@ -276,6 +282,8 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   const queue = new MessageQueue(() => session);
   let activeHub, permissionsJob = Promise.resolve(), modalJob = Promise.resolve(), taskModeJob = Promise.resolve(), pendingModals = 0;
   const getPermission = () => effectivePermission(session, mode);
+  const account = new RouterAccount({ onChange: () => { ui.inputControls?.schedule(); ui.taskInput?.controls?.schedule(); ui.screen?.schedule(); } });
+  ui.accountHud = columns => routerAccountHud(account.state, columns);
   const changeTaskMode = value => {
     validateTaskMode(value);
     session.taskMode = value || (taskMode(session) === 'plan' ? 'edit' : 'plan');
@@ -288,6 +296,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   ui.screenHeader = () => [
     '  ' + ui.c('1;36', '◆ RODAS / ' + VERSION) + '   ' + ui.c(taskMode(session) === 'plan' ? '1;33' : '36', taskMode(session) === 'plan' ? '▣ PLAN MODE · inspect only' : '◆ EDIT MODE') + ui.muted('   Shift+Tab switch'),
     ui.muted('  ' + profile.name + ' / ' + profile.model + ' · ' + mode + ' · ' + (meter ? contextLabel(meter) : 'context estimating')),
+    ...ui.accountHud(Math.max(1, (ui.output?.columns || 80) - 3)).map(line => ui.muted('  ' + line)),
     ui.muted('  ' + cwd),
   ].map((line, index) => index === 0 && (ui.output?.columns || 80) < 60 ? ui.c(taskMode(session) === 'plan' ? '1;33' : '1;36', ' RODAS / ' + VERSION + '  ' + taskMode(session).toUpperCase()) : line);
   const withModal = action => {
@@ -299,6 +308,20 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
     modalJob = pending.catch(() => {});
     return pending;
   };
+  let hookSessionId;
+  const sessionHook = async (event, reason, cleanup = false) => {
+    if (taskMode(session) === 'plan') return;
+    const signal = cleanup ? AbortSignal.timeout(2000) : undefined;
+    const permission = new WorkspaceTools({ cwd, getMode: getPermission, signal, approve: cleanup ? undefined : async (kind, summary) => interactive && !!(await withModal(() => ui.approve(kind, summary))) });
+    const runner = new HookRunner({ cwd, hooks: (await loadHooks()).hooks, signal, permit: (kind, summary) => permission.permit(kind, summary), onHook: event => {
+      if (flags.json) process.stdout.write(JSON.stringify({ type: 'hook.completed', ...event }) + '\n');
+      else if (event.error || event.output) ui.detail ? ui.detail('Hook ' + event.event, event.error || event.output) : ui.info('Hook ' + event.event + ': ' + (event.error || event.output));
+    } });
+    await runner.emit(event, { sessionId: session.id, model: profile.model, provider: profile.name, reason, detached });
+  };
+  const openSessionHooks = async reason => { hookSessionId = session.id; await sessionHook('SessionStart', reason); };
+  const closeSessionHooks = async reason => { if (!hookSessionId) return; hookSessionId = undefined; await sessionHook('SessionEnd', reason, true); };
+  lifecycle.close = async reason => { account.close(); try { await closeSessionHooks(reason || (detached ? 'disconnect' : 'exit')); } catch (error) { ui.error('SessionEnd hook failed: ' + error.message); } };
   const checkpointStore = () => new CheckpointStore({ session, cwd, persist: saveSession });
   const manageSubagents = async value => {
     const [action, argument] = value.trim().split(/\s+/);
@@ -343,6 +366,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       profile = next; meter = undefined;
       if (retain) ui.info(`Using ${profile.name} / ${profile.model} · ${profile.protocol}. Conversation retained (${session.history.length} items).`);
     } else profile = next;
+    if (interactive) account.setProfile(profile);
     if (persist) { config.activeProfile = next.name; config.profiles[next.name].model = next.model; await saveConfig(config); }
     if ((!Array.isArray(config.profiles[next.name].enabledModels) || config.profiles[next.name].enabledModels.includes(next.model)) && !modelCatalog.some(item => item.provider === next.name && item.id === next.model)) modelCatalog.push({ provider: next.name, id: next.model });
   };
@@ -364,12 +388,14 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
     const target = profile.name === saved.profile && profile.model === saved.model && profile.protocol === saved.protocol ? profile : resolveProfile(config, { profile: saved.profile, model: saved.model, protocol: saved.protocol });
     await keepSession();
     const next = remote ? structuredClone(remote.session) : await loadSession(saved.id, target, cwd, { leases });
+    await closeSessionHooks('switch');
     await chooseProfile(target, { retain: false }); session = next;
     mode = flags.permission || session.permission || (interactive ? 'ask' : 'read-only');
     session.permission = mode;
     session.taskMode = flags['task-mode'] || taskMode(session);
     if (!remote) await persistSession(session);
     await skills.restore(session);
+    await openSessionHooks('resume');
     ui.info(`Resumed ${session.title || session.id.slice(0, 8)} · ${session.history.length} conversation items · ${mode} permissions`);
     if (session.recovery) ui.info('Recovered an interrupted task. Inspect uncertain operations before retrying.');
     ui.restoreConversation?.(session);
@@ -401,9 +427,9 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       const pending = permissionsJob.then(change); permissionsJob = pending.catch(() => {}); await pending;
     }
     if (name === '/goal') { const result = manageGoal(session, value, { running: true }); await persistSession(session); text = result.text; }
-    else if (name === '/hooks') { if (value && value !== 'list') throw new Error('While running, use /hooks list.'); text = await manageHooks('list'); }
+    else if (name === '/hooks') { if (value && !['list', 'events'].includes(value)) throw new Error('While running, use /hooks list or /hooks events.'); text = await manageHooks(value || 'list'); }
     if (name === '/transcript') { if (ui.transcript) ui.transcript.toggle(); ui.taskInput?.controls?.schedule(); return; }
-    if (name === '/status') text = `${profile.name} / ${profile.model} · ${profile.protocol}\n${session.id} · ${mode}\n${cwd}`;
+    if (name === '/status') { await account.refresh(); text = `${profile.name} / ${profile.model} · ${profile.protocol}\n${session.id} · ${mode}\n${cwd}` + (routerAccountDetails(account.state) ? '\n' + routerAccountDetails(account.state) : ''); }
     else if (name === '/usage') text = `${session.usage.input.toLocaleString()} input · ${session.usage.output.toLocaleString()} output tokens (session)`;
     else if (name === '/context') { const info = await refreshContext(); text = `${contextLabel(info)} · ~${info.used.toLocaleString()} input tokens\n${info.window.toLocaleString()} token window${info.fallback ? ' (fallback)' : ''} · ${info.compactions} compactions`; }
     else if (name === '/help') text = [...RUNNING_COMMANDS].join(' · ') + '\nEnter steers · Tab queues · Esc stops · Ctrl+T expands transcript';
@@ -423,6 +449,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
   let running = false;
   let runScheduled = false;
   const execute = async (prompt, { compactOnly = false } = {}) => {
+    if (interactive) account.setProfile(profile);
     const controller = new AbortController(), liveJobs = new Set(); let stopCancel = () => {}, wrote = false, taskInput;
     const started = Date.now();
     running = true;
@@ -520,7 +547,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         },
         onDiagnostics: diagnostics => {
           emit({ type: 'api.diagnostics', ...diagnostics });
-          if (diagnostics.keyFallback) { ui.stopSpinner(); ui.info(`Key ${diagnostics.keyFallback.from} returned HTTP ${diagnostics.keyFallback.status}; trying ${diagnostics.keyFallback.to}.`); }
+          if (diagnostics.keyFallback) { if (interactive) account.setProfile(profile, { keyName: diagnostics.keyFallback.to }); ui.stopSpinner(); ui.info(`Key ${diagnostics.keyFallback.from} returned HTTP ${diagnostics.keyFallback.status}; trying ${diagnostics.keyFallback.to}.`); }
           if (diagnostics.retry) { ui.stopSpinner(); ui.info(`Retry ${diagnostics.retry.attempt}/2${diagnostics.retry.status ? ` after HTTP ${diagnostics.retry.status}` : ''} in ${(diagnostics.retry.delayMs / 1000).toFixed(1)}s`); }
           if (diagnostics.omitted) { ui.stopSpinner(); ui.info(diagnostics.compatibility ? 'Responses compatibility: this model uses a translated route; continuing without the optional encrypted-reasoning include.' : `Router used upstream defaults for: ${diagnostics.omitted}`); }
         },
@@ -554,13 +581,16 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       await Promise.allSettled([...liveJobs]);
       ui.stopSpinner(); stopCancel(); taskInput?.flushSummary?.(); taskInput?.close(); if (taskInput) ui.taskInput = undefined;
       process.removeListener('SIGINT', cancel); running = false; if (!detached) await keepSession();
+      if (interactive && !detached) void account.refresh({ force: true });
     }
   };
   if (interactive) {
+    account.setProfile(profile);
     ui.banner(profile, cwd, mode);
     if (session.recovery) ui.info('Recovered interrupted work. Uncertain tool calls were not replayed; inspect their results before continuing.');
     if (flags.resume) { ui.info(`Resumed ${session.id.slice(0, 8)} · ${session.history.length} conversation items · ${mode} permissions`); ui.restoreConversation?.(session); }
   }
+  await openSessionHooks(flags.resume ? 'resume' : 'startup');
   let initial = args.join(' ');
   if (!process.stdin.isTTY) {
     let piped = '';
@@ -592,7 +622,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
       if (name === '/exit') { await keepSession(); break; }
       else if (name === '/thinking') ui.info(await toggleThinking(value));
       else if (name === '/goal') { if (!toolsEnabled && value && !['status', 'pause', 'clear'].includes(value)) throw new Error('Goals require tools. Use /tools on first.'); const result = manageGoal(session, text.slice(enteredName.length).trim()); await persistSession(session); ui.info(result.text); if (result.run) await execute(result.prompt); }
-      else if (name === '/hooks') ui.info(await manageHooks(text.slice(enteredName.length).trim()));
+      else if (name === '/hooks') ui.info(await manageHooks(text.slice(enteredName.length).trim(), { ui }));
       else if (name === '/theme') {
         const theme = value || await ui.select('Appearance', Object.keys(THEMES).map(value => ({ value, label: value, description: value === 'plain' ? 'No ANSI colors' : 'Terminal color palette' })), { initial: ui.theme });
         if (!theme) continue; if (!Object.hasOwn(THEMES, theme)) throw new Error('Use /theme aurora, slate, ember, or plain.');
@@ -620,7 +650,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         ui.info('Ctrl+T expands the full transcript. Live commands: ' + [...RUNNING_COMMANDS].join(' '));
         ui.info('Ctrl+C clears the draft; on an empty idle prompt it exits. /queue manages held messages.');
         ui.line();
-      } else if (name === '/new') { await keepSession(); const selectedTaskMode = taskMode(session); session = newSession(profile, cwd); await leases.acquire(session.id); session.permission = mode; session.taskMode = selectedTaskMode; await refreshSessions(); ui.info('Fresh context. Previous sessions remain saved.'); }
+      } else if (name === '/new') { await keepSession(); await closeSessionHooks('new'); const selectedTaskMode = taskMode(session); session = newSession(profile, cwd); await leases.acquire(session.id); session.permission = mode; session.taskMode = selectedTaskMode; await refreshSessions(); await openSessionHooks('new'); ui.info('Fresh context. Previous sessions remain saved.'); }
       else if (name === '/clear') { ui.clearScreen?.(); ui.banner(profile, cwd, mode); }
       else if (name === '/setup') {
         const selected = await setup(config, ui); await chooseProfile(resolveProfile(config, { profile: selected }));
@@ -640,6 +670,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         await manageKeys(config, profile.name, actions, ui);
         const clearPin = actions[0] === 'use' || actions[0] === 'remove' && actions[1] === profile.keyOverride;
         profile = withCredentials(config, profile.name, { ...profile, activeKey: config.profiles[profile.name].activeKey, keyOverride: clearPin ? undefined : profile.keyOverride });
+        account.setProfile(profile);
       }
       else if (name === '/models') { if (parts[0] === 'manage') { await manageModels(config, ui, { current: profile, only: parts[1] }); modelCatalog = (await collectModels(config, { current: profile })).models; } else await showModels(config, ui, { current: profile, json: flags.json, onCatalog: cacheModels, refresh: value === 'refresh' }); }
       else if (name === '/model') {
@@ -667,7 +698,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         if (!MODES.some(item => item.value === chosen)) throw new Error('Unknown permission mode.');
         mode = chosen; session.permission = mode; await persistSession(session);
         ui.info(`Permissions: ${mode} · saved for this conversation${mode === 'full-access' ? ' · shell commands run without approval and are not sandboxed' : ''}`);
-      } else if (name === '/status') { ui.info(`${session.id} · ${profile.model} · ${profile.protocol}`); ui.info(`${session.history.length} items · ${session.usage.input} input / ${session.usage.output} output tokens`); ui.info(`${cwd} · ${mode} · ${profile.baseUrl}`); ui.info('Client identity: ' + clientIdentity(profile) + ' (' + (profile.clientIdentity || 'auto') + ')'); }
+      } else if (name === '/status') { ui.info(`${session.id} · ${profile.model} · ${profile.protocol}`); ui.info(`${session.history.length} items · ${session.usage.input} input / ${session.usage.output} output tokens`); ui.info(`${cwd} · ${mode} · ${profile.baseUrl}`); ui.info('Client identity: ' + clientIdentity(profile) + ' (' + (profile.clientIdentity || 'auto') + ')'); await account.refresh(); const details = routerAccountDetails(account.state); if (details) ui.info(details); }
       else if (name === '/save') { await persistSession(session); ui.info(`Saved ${session.id}`); }
       else if (name === '/sessions' || name === '/resume') await pickSession(value);
       else if (name === '/rename') {
@@ -676,7 +707,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
         if (title.length > 120) throw new Error('Use a title of 120 characters or fewer.');
         session.title = clean(title).trim(); await persistSession(session); await refreshSessions(); ui.info(`Renamed session: ${session.title}`);
       }
-      else if (name === '/fork') { if (value.length > 120) throw new Error('Use a title of 120 characters or fewer.'); await keepSession(); session = await forkSession(session, value); await leases.acquire(session.id); await refreshSessions(); ui.info(`Branched into ${session.id.slice(0, 8)} · ${session.title}`); }
+      else if (name === '/fork') { if (value.length > 120) throw new Error('Use a title of 120 characters or fewer.'); await keepSession(); const branch = await forkSession(session, value); await closeSessionHooks('fork'); session = branch; await leases.acquire(session.id); await refreshSessions(); await openSessionHooks('fork'); ui.info(`Branched into ${session.id.slice(0, 8)} · ${session.title}`); }
       else if (name === '/export') await exportConversation(session, cwd, ui, value);
       else if (name === '/history') {
         if (!session.history.length) ui.info('This conversation is empty.');
@@ -734,7 +765,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates }) {
           if (answer == null || !answer.trim()) continue;
           parts.push(answer.trim());
         }
-        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); ui.info(`maxSteps: ${stepLimit()} effective · ${resolveMaxSteps(config)} saved${flags['max-steps'] !== undefined ? ' · --max-steps override active' : ''}`); ui.info('Use /config set maxSteps to choose a saved limit, /config set maxSteps 200 to enter one, or /config set maxSteps default to reset. Applies across providers to subsequent tasks.'); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
+        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); ui.info(`maxSteps: ${stepLimit()} effective · ${resolveMaxSteps(config)} saved${flags['max-steps'] !== undefined ? ' · --max-steps override active' : ''}`); ui.info('Use /config set maxSteps to choose a saved limit, /config set maxSteps 200 to enter one, or /config set maxSteps default to reset. Applies across providers to subsequent tasks.'); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
         else {
           editConfig(config, parts, profile.name); await saveConfig(config);
           if (parts[1] === 'maxSteps') { ui.info(`Saved harness.maxSteps: ${resolveMaxSteps(config)}. Next task: ${stepLimit()} steps${flags['max-steps'] !== undefined ? ' (--max-steps override active)' : ''}.`); continue; }

@@ -29,10 +29,10 @@ function validateArguments(name, args) {
   if (Object.keys(args).some(key => !Object.hasOwn(definition.parameters.properties, key))) throw new Error('Unexpected tool argument.');
 }
 export class WorkspaceTools {
-  constructor({ cwd, mode = 'ask', getMode, checkpoints, approve = async () => false, signal, onPermissionStart = () => {}, onPermissionEnd = () => {} }) {
+  constructor({ cwd, mode = 'ask', getMode, checkpoints, approve = async () => false, signal, onPermissionStart = () => {}, onPermissionEnd = () => {}, beforePermission = async () => {} }) {
     if (!['ask', 'read-only', 'auto-edit', 'full-access'].includes(mode)) throw new Error('Unknown permission mode.');
     this.cwd = resolve(cwd); this.mode = mode; this.approve = approve; this.signal = signal; this.onPermissionStart = onPermissionStart; this.onPermissionEnd = onPermissionEnd;
-    this.getMode = getMode || (() => this.mode); this.checkpoints = checkpoints;
+    this.getMode = getMode || (() => this.mode); this.checkpoints = checkpoints; this.beforePermission = beforePermission;
   }
   async path(path, { writing = false } = {}) {
     if (!path || path.includes('\0') || /(?:^|[\\/])(?:\.git|\.rodas)(?:[\\/]|$)/i.test(path)) throw new Error('This path is protected.');
@@ -59,6 +59,8 @@ export class WorkspaceTools {
     if (!['ask', 'read-only', 'auto-edit', 'full-access'].includes(mode)) throw new Error('Invalid effective permission mode.');
     if (mode === 'read-only') throw new Error(`${kind} denied by read-only mode.`);
     if (mode === 'full-access' || kind === 'write' && mode === 'auto-edit') return;
+    await this.beforePermission({ kind, summary, mode });
+    this.signal?.throwIfAborted();
     this.onPermissionStart();
     let allowed; try { allowed = await this.approve(kind, summary); } finally { this.onPermissionEnd(); }
     this.signal?.throwIfAborted();

@@ -41,7 +41,7 @@ function groups(history) {
   }
   return result;
 }
-export async function compactSession({ profile, session, system = '', tools = [], signal, fetcher, persist, onCompact = () => {}, force = false }) {
+export async function compactSession({ profile, session, system = '', tools = [], signal, fetcher, persist, onCompact = () => {}, force = false, request = complete, beforeCompact = async () => {}, afterCompact = async () => {} }) {
   const before = contextInfo({ profile, session, system, tools });
   if (!force && before.used < before.budget * 0.8) return false;
   if (!session.history.length) return false;
@@ -58,6 +58,7 @@ export async function compactSession({ profile, session, system = '', tools = []
   const summaryProfile = { ...profile, maxTokens: summaryMax };
   const capacity = before.window - summaryMax;
   if (capacity < 2048) throw new Error('Context window is too small to compact. Increase contextWindow or lower maxTokens.');
+  await beforeCompact({ before, trigger: force ? 'manual' : 'automatic' });
   onCompact({ state: 'started', before });
   const source = JSON.stringify(removed);
   let offset = 0, summary = '';
@@ -73,7 +74,7 @@ export async function compactSession({ profile, session, system = '', tools = []
       size = Math.floor(size * 0.7);
     } while (size > 0);
     if (size < 1) throw new Error('Summary exceeds the configured context window. History has been preserved.');
-    const answer = await complete({ profile: summaryProfile, history, system: SUMMARY_SYSTEM, signal, fetcher });
+    const answer = await request({ profile: summaryProfile, history, system: SUMMARY_SYSTEM, signal, fetcher });
     const usage = tokenUsage(answer.usage, profile.protocol);
     session.usage.input += usage.input; session.usage.output += usage.output;
     await persist(session);
@@ -87,6 +88,7 @@ export async function compactSession({ profile, session, system = '', tools = []
   await persist(next);
 
   Object.assign(session, { history: next.history, context: next.context, compactions: next.compactions, title: next.title });
+  await afterCompact({ before, after, trigger: force ? 'manual' : 'automatic' });
   onCompact({ state: 'completed', before, after });
   return true;
 }
