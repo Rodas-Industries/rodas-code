@@ -29,14 +29,14 @@ try {
   assert.match(await readFile(userconfig, 'utf8'), /registry=http:\/\/127\.0\.0\.1:14873\//);
   await run(process.execPath, [npmCli, 'install', '-g', 'rodas-cli', '--no-audit', '--no-fund']);
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-  for (const alias of ['rodas', 'rodas-cli']) {
+  for (const alias of ['rodas', 'rodas-cli', 'rodas-code']) {
     const path = process.platform === 'win32' ? join(home, 'install', `${alias}.cmd`) : join(home, 'install', 'bin', alias);
     const version = process.platform === 'win32' ? await run('cmd.exe', ['/d', '/c', path, '--version']) : await run(path, ['--version']);
     assert.equal(version, `rodas-cli ${pkg.version}`);
   }
   await run(process.execPath, ['scripts/local-registry.mjs', 'reset']);
   assert.match(await readFile(userconfig, 'utf8'), /registry=https:\/\/registry\.npmjs\.org\//);
-  console.log('Local registry setup, name-only global install, both aliases, and npm configuration restoration passed.');
+  console.log('Local registry setup, name-only global install, all three aliases, and npm configuration restoration passed.');
 } finally {
   try { const state = JSON.parse(await readFile(join(home, 'state.json'), 'utf8')); if (state.pid) process.kill(state.pid); } catch {                       }
 }

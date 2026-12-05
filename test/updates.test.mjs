@@ -5,16 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { stableVersion, newerVersion, updateChannel, RELEASES_URL, latestRelease, validatePackage, installRelease, manageUpdates, startupUpdates } from '../src/updates.mjs';
+import { stableVersion, newerVersion, updateChannel, RELEASE_REPOSITORY, RELEASES_URL, latestRelease, validatePackage, installRelease, manageUpdates, startupUpdates } from '../src/updates.mjs';
 import { parseArgs } from '../src/cli.mjs';
 import { commandCompletions, RUNNING_COMMANDS } from '../src/commands.mjs';
 import { VERSION } from '../src/config.mjs';
 
 const version = VERSION.split('-')[0].split('+')[0].split('.').map((part, index) => index === 2 ? Number(part) + 1 : part).join('.');
 const name = 'rodas-cli-' + version + '.tgz';
-const url = 'https://github.com/Rodas-Industries/rodas-cli/releases/download/v' + version + '/' + name;
+const url = 'https://github.com/Rodas-Industries/rodas-code/releases/download/v' + version + '/' + name;
 function archive(overrides = {}, entry = 'package/package.json', type = 48) {
-  const content = Buffer.from(JSON.stringify({ name: 'rodas-cli', version, bin: { rodas: 'bin/rodas.mjs', 'rodas-cli': 'bin/rodas.mjs' }, ...overrides }));
+  const content = Buffer.from(JSON.stringify({ name: 'rodas-cli', version, bin: { rodas: 'bin/rodas.mjs', 'rodas-cli': 'bin/rodas.mjs', 'rodas-code': 'bin/rodas.mjs' }, ...overrides }));
   const header = Buffer.alloc(512); header.write(entry); header.write(content.length.toString(8).padStart(11, '0') + '\0', 124); header[156] = type;
   return gzipSync(Buffer.concat([header, content, Buffer.alloc((512 - content.length % 512) % 512), Buffer.alloc(1024)]));
 }
@@ -29,6 +29,23 @@ function releaseFor(version, extra = {}) {
 }
 async function home(t) { const path = await mkdtemp(join(tmpdir(), 'rodas-updates-test-')); t.after(() => rm(path, { recursive: true, force: true })); return path; }
 function ui(answer = 'yes') { return { lines: [], async select() { return answer; }, info(text) { this.lines.push(text); } }; }
+test('renamed GitHub repository serves unchanged npm package names and validates the new asset location', async () => {
+  assert.equal(RELEASE_REPOSITORY, 'Rodas-Industries/rodas-code');
+  assert.equal(RELEASES_URL, 'https://api.github.com/repos/Rodas-Industries/rodas-code/releases');
+  const calls = [];
+  assert.deepEqual(await latestRelease({ fetcher: async input => { calls.push(input); return response(metadata()); } }), release);
+  assert.deepEqual(calls, [RELEASES_URL + '?per_page=100&page=1']);
+  assert.equal(release.name, 'rodas-cli-' + version + '.tgz');
+  const oldLocation = metadata(); oldLocation.assets[0].browser_download_url = url.replace('/rodas-code/', '/rodas-cli/');
+  await assert.rejects(latestRelease({ fetcher: async () => response(oldLocation) }), /Unexpected release asset URL/);
+});
+
+test('package validation supports the new command alias and preserves legacy package compatibility', () => {
+  assert.equal(validatePackage(bytes, version).bin['rodas-code'], 'bin/rodas.mjs');
+  assert.equal(validatePackage(archive({ bin: { rodas: 'bin/rodas.mjs', 'rodas-cli': 'bin/rodas.mjs' } }), version).name, 'rodas-cli');
+  assert.throws(() => validatePackage(archive({ bin: { rodas: 'bin/rodas.mjs', 'rodas-cli': 'bin/rodas.mjs', 'rodas-code': 'bin/unexpected.mjs' } }), version), /identity/);
+});
+
 test('stable version parser stays strict while update comparison accepts semantic prereleases', () => {
   assert.deepEqual(stableVersion('v1.20.3'), [1, 20, 3]);
   for (const value of ['1.0.0-beta.1', '01.2.3', 'latest', '1.2', 'v1.2.3/evil']) assert.equal(stableVersion(value), null);
@@ -216,7 +233,7 @@ test('legacy stable-only cache is rechecked immediately after upgrading the chec
 test('update status and startup consent describe the installed version channel', async t => {
   for (const [current, channel] of [['0.9.1', 'preview'], ['1.0.0-beta.1', 'preview'], ['1.0.0', 'stable']]) {
     const output = ui('no'), directory = await home(t);
-    output.select = async (_, choices) => { assert.match(choices[0].description, new RegExp(channel + '-channel')); return 'no'; };
+    output.select = async (title, choices) => { assert.equal(title, 'Enable automatic updates from Rodas-Industries/rodas-code on GitHub?'); assert.match(choices[0].description, new RegExp(channel + '-channel')); return 'no'; };
     await startupUpdates(output, { home: directory, current, fetcher: async () => response([]) });
     await manageUpdates('status', output, { home: directory, current });
     assert.ok(output.lines.at(-1).includes('Update channel: ' + channel));

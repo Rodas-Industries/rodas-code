@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { gunzipSync } from 'node:zlib';
 import { atomicJson, dataDir, readJson, VERSION } from './config.mjs';
 
-export const RELEASES_URL = 'https://api.github.com/repos/Rodas-Industries/rodas-cli/releases';
+export const RELEASE_REPOSITORY = 'Rodas-Industries/rodas-code';
+export const RELEASES_URL = 'https://api.github.com/repos/' + RELEASE_REPOSITORY + '/releases';
 const LIMIT = 30 * 1024 * 1024;
 const statePath = home => join(home, 'updates.json');
 export function stableVersion(value) {
@@ -91,7 +92,7 @@ export async function latestRelease({ fetcher = fetch, current = VERSION } = {})
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const asset = assets.find(item => item?.name === name);
   if (!asset) throw new Error('Release ' + version + ' has no installable CLI package.');
-  const expected = 'https://github.com/Rodas-Industries/rodas-cli/releases/download/' + release.tag_name + '/';
+  const expected = 'https://github.com/' + RELEASE_REPOSITORY + '/releases/download/' + release.tag_name + '/';
   if (asset.browser_download_url !== expected + name) throw new Error('Unexpected release asset URL.');
   let digest = /^sha256:([a-f0-9]{64})$/i.exec(asset.digest || '')?.[1];
   if (!digest) {
@@ -119,6 +120,7 @@ export function validatePackage(bytes, version) {
     offset += 512 + Math.ceil(size / 512) * 512;
   }
   if (manifest?.name !== 'rodas-cli' || manifest.version !== version || manifest.bin?.rodas !== 'bin/rodas.mjs' || manifest.bin?.['rodas-cli'] !== 'bin/rodas.mjs') throw new Error('Update package identity does not match release.');
+  if (manifest.bin['rodas-code'] !== undefined && manifest.bin['rodas-code'] !== 'bin/rodas.mjs') throw new Error('Update package identity does not match release.');
   return manifest;
 }
 function runNpm(cli, args) {
@@ -190,7 +192,7 @@ export async function startupUpdates(ui, options = {}) {
   try {
     const state = await readJson(statePath(home), {});
     if (typeof state.enabled !== 'boolean') {
-      const answer = await ui.select('Enable automatic updates from Rodas-Industries/rodas-cli on GitHub?', [
+      const answer = await ui.select('Enable automatic updates from ' + RELEASE_REPOSITORY + ' on GitHub?', [
         { value: 'yes', label: 'Enable automatic updates', description: 'Check daily at startup and install verified ' + channel + '-channel packages globally with npm' },
         { value: 'no', label: 'Keep updates manual', description: 'Check daily and notify you; install only when you run rodas update' },
       ], { initial: 'no' });

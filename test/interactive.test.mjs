@@ -100,7 +100,7 @@ test('router account HUD follows inference key fallback and refreshes the settle
 test('startup update consent uses the real CLI path once and slash controls persist without model requests', async t => {
   const { cwd, home } = await environment(t);
   const previousFetch = globalThis.fetch; let updateChecks = 0;
-  globalThis.fetch = async url => { assert.equal(String(url), 'https://api.github.com/repos/Rodas-Industries/rodas-cli/releases?per_page=100&page=1'); updateChecks++; return new Response('', { status: 404 }); };
+  globalThis.fetch = async url => { assert.equal(String(url), 'https://api.github.com/repos/Rodas-Industries/rodas-code/releases?per_page=100&page=1'); updateChecks++; return new Response('', { status: 404 }); };
   t.after(() => { globalThis.fetch = previousFetch; });
   const first = script(['/update status', '/update on', '/update off', '/exit'], ['no']);
   await main(['--cwd', cwd], { ui: first, updates: true });

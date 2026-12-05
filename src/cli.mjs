@@ -70,7 +70,7 @@ const HELP = `
     --help, -h                     Show this help
     --version, -v                  Show version
 
-  Aliases: rodas-cli has the same commands. Node.js 22+ required.
+  Aliases: rodas-cli and rodas-code have the same commands. Node.js 22+ required.
   New non-interactive sessions default to read-only. Resume restores saved permissions.
   --permission overrides and saves the mode. File reads are sent to the API.
   full-access permits unsandboxed shell commands without approval.

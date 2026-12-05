@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.4';
+export const VERSION = '0.9.5';
 export const DEFAULT_MAX_STEPS = 30;
 export function validateMaxSteps(value, label = 'maxSteps') {
   if (!Number.isInteger(value) || value < 1 || value > 1000) throw new Error(`${label} must be an integer from 1 to 1000.`);
