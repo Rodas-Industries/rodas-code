@@ -30,8 +30,9 @@ function publish(task, name, args) {
 function ask(task, kind, args) {
   task.controller.signal.throwIfAborted();
   return new Promise((resolveAnswer, reject) => {
-    const request = { id: randomUUID(), kind, args };
-    task.requests.set(request.id, { request, resolve: resolveAnswer, reject }); task.status = 'waiting';
+    const request = { id: randomUUID(), kind, args, blocking: kind !== 'question' || args[0]?.wait !== false };
+    task.requests.set(request.id, { request, resolve: resolveAnswer, reject });
+    if (request.blocking) task.status = 'waiting';
     publish(task, 'request', [request]);
   });
 }
@@ -44,7 +45,11 @@ async function runTask(task, options) {
       const callbacksForTask = Object.fromEntries(callbacks.map(name => [name, (...args) => publish(task, name, args)]));
       callbacksForTask.onText = text => { task.liveThinking = ''; task.liveText = (task.liveText || '') + text; publish(task, 'onText', [text]); };
       callbacksForTask.onThinking = text => { if (!task.liveText) task.liveThinking = ((task.liveThinking || '') + text).slice(-12000); publish(task, 'onThinking', [text]); };
-      callbacksForTask.onActivity = label => { task.liveActivity = label; publish(task, 'onActivity', [label]); };
+      callbacksForTask.onActivity = label => {
+        task.liveActivity = label;
+        task.status = label === 'Waiting for your answer' || [...task.requests.values()].some(item => item.request.blocking) ? 'waiting' : 'running';
+        publish(task, 'onActivity', [label]);
+      };
       callbacksForTask.onDiagnostics = diagnostics => {
           if (diagnostics.resetOutput) { task.liveText = ''; task.liveThinking = ''; }
         if (diagnostics.retry) { const retry = diagnostics.retry; task.liveActivity = 'Retry ' + retry.attempt + '/' + retry.maxRetries + (retry.status ? ' after HTTP ' + retry.status : '') + ' in ' + (retry.delayMs / 1000).toFixed(1) + 's'; }
@@ -166,7 +171,9 @@ async function start() {
         else if (control.action === 'cancel-children') await task.hub?.close({ cancel: true });
         else if (control.action === 'reply') {
           const pending = task.requests.get(control.id); if (!pending) throw new Error('Question is no longer pending.');
-          task.requests.delete(control.id); task.status = task.requests.size ? 'waiting' : 'running';
+          if (pending.request.kind === 'approve' ? typeof control.value !== 'boolean' && !control.error : !control.error && control.value !== null && (typeof control.value !== 'string' || control.value.length > 20000)) throw new Error('Invalid answer.');
+          task.requests.delete(control.id); task.status = [...task.requests.values()].some(item => item.request.blocking) ? 'waiting' : 'running';
+          publish(task, 'request-resolved', [{ id: control.id, status: task.status }]);
           control.error ? pending.reject(new Error(control.error)) : pending.resolve(control.value);
         } else throw new Error('Unknown daemon control.');
         return json(res, state(task));

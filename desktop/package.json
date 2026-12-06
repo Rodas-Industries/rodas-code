@@ -1,6 +1,6 @@
 {
   "name": "rodas-desktop",
-  "version": "0.9.9-1",
+  "version": "0.9.9-2",
   "private": true,
   "description": "Rodas Desktop preview",
   "author": "Rodas Industries",
@@ -55,7 +55,7 @@
     "win": {
       "icon": "assets/icon.ico",
       "target": "nsis",
-      "artifactName": "Rodas-Desktop-0.9.9.1-Setup.${ext}"
+      "artifactName": "Rodas-Desktop-0.9.9.2-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -63,7 +63,7 @@
       "perMachine": false,
       "createDesktopShortcut": true
     },
-    "buildVersion": "0.9.9.1"
+    "buildVersion": "0.9.9.2"
   },
-  "displayVersion": "0.9.9.1"
+  "displayVersion": "0.9.9.2"
 }

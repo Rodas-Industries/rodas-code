@@ -1,6 +1,6 @@
 {
   "name": "rodas-cli",
-  "version": "0.9.9-1",
+  "version": "0.9.9-2",
   "description": "A focused, protocol-native AI agent harness for your terminal.",
   "type": "module",
   "bin": {
@@ -45,5 +45,5 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2"
   },
-  "displayVersion": "0.9.9.1"
+  "displayVersion": "0.9.9.2"
 }

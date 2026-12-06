@@ -81,6 +81,30 @@ test('chat without a project sends, resumes, and persists alongside project conv
   await reopened.dispatch('openSession', { id }); assert.equal(reopened.project, null);
 });
 
+test('desktop deferred questions survive reconnect, allow independent work, and deliver answers after the current step', async t => {
+  let requests = 0, stream, receivedAnswer = false;
+  const baseUrl = await server(t, (_req, res, body) => {
+    requests++;
+    if (requests === 1) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', { tool: { name: 'ask_user', arguments: { question: 'Accent?', options: ['Mint'], wait: false } } }))); }
+    else if (requests === 2) { stream = res; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(event('response.output_text.delta', { delta: 'Working independently' })); }
+    else { receivedAnswer = JSON.stringify(body).includes('Mint'); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', { text: 'Used your answer' }))); }
+  });
+  const { backend } = await fixture(t, { baseUrl });
+  await backend.dispatch('send', { text: 'Build while asking my preference' });
+  await waitFor(() => stream && backend.requests.length && backend.liveText);
+  assert.equal(backend.status, 'running');
+  const id = backend.session.id;
+  await backend.detach(); await backend.dispatch('openSession', { id });
+  await waitFor(() => backend.requests.length === 1);
+  assert.equal(backend.requests[0].blocking, false);
+  await backend.dispatch('reply', { id: backend.requests[0].id, value: 'Mint' });
+  assert.equal(requests, 2); assert.equal(backend.requests.length, 0);
+  stream.end(event('response.completed', { response: answer('responses', { text: 'Working independently' }) }));
+  await waitFor(() => backend.status === 'complete' || backend.status === 'error');
+  assert.equal(backend.error, ''); assert.equal(receivedAnswer, true); assert.equal(requests, 3);
+  assert.match(backend.session.history.find(turn => turn.role === 'user' && turn.text.includes('Answer to question')).text, /Mint/);
+});
+
 test('desktop MCP settings validate, persist, toggle and remove shared servers without exposing environment secrets', async t => {
   const { backend } = await fixture(t);
   await backend.dispatch('mcp', { action: 'save', name: 'fixture', server: { command: process.execPath, args: ['fixture.mjs'], env: { TOKEN: 'private-fixture' } } });

@@ -255,7 +255,7 @@ function App() {
   }
   if (fatal) return <div className="fatal"><span className="brand-glyph">◇</span><h1>Rodas couldn’t open</h1><p>{fatal}</p><button onClick={() => location.reload()}>Try again</button></div>;
   if (!state) return <div className="loading"><span className="brand-glyph">◇</span><LoaderCircle className="spin" size={20}/><p>Opening your workspace...</p></div>;
-  const request = state.requests[0];
+  const request = state.requests.find(item => item.blocking !== false) || state.requests[0];
   const question = request?.kind === 'question' ? request.args[0] : null;
   const sessionList = state.sessions.filter(item => state.project ? item.cwd === state.project : item.chatOnly);
   const groups = groupTranscript(session?.history);
@@ -287,7 +287,7 @@ function App() {
         </div>
         {showLatest && <button className="jump-latest" onClick={jumpToLatest}><ArrowDown size={14}/> Jump to latest</button>}
         <div className="composer-area">
-          {request && <div className="approval-card"><div className="approval-heading">{question ? <CircleHelp size={18}/> : <ShieldCheck size={18}/>}<strong>{question ? 'Rodas has a question' : 'Approval required'}</strong><span>{state.requests.length > 1 ? state.requests.length + ' pending' : 'Waiting for you'}</span></div><p>{question?.question || request.args[0]}</p>{!question && <pre>{typeof request.args[1] === 'string' ? request.args[1] : JSON.stringify(request.args[1], null, 2)}</pre>}
+          {request && <div className="approval-card"><div className="approval-heading">{question ? <CircleHelp size={18}/> : <ShieldCheck size={18}/>}<strong>{question ? 'Rodas has a question' : 'Approval required'}</strong><span>{state.requests.length > 1 ? state.requests.length + ' pending' : question?.wait === false ? state.activity === 'Waiting for your answer' ? 'Independent work finished' : 'Working while you answer' : 'Waiting for you'}</span></div><p>{question?.question || request.args[0]}</p>{!question && <pre>{typeof request.args[1] === 'string' ? request.args[1] : JSON.stringify(request.args[1], null, 2)}</pre>}
             {question ? <><div className="question-options">{question.options?.map(option => <button key={option} onClick={() => call('reply', { id: request.id, value: option })}>{option}</button>)}</div><form className="question-answer" onSubmit={async e => { e.preventDefault(); if (await call('reply', { id: request.id, value: questionAnswer })) setQuestionAnswer(''); }}><input aria-label="Your answer" placeholder="Or type your answer..." value={questionAnswer} onChange={e => setQuestionAnswer(e.target.value)}/><button className="primary-button" disabled={!questionAnswer.trim()}>Answer</button><button type="button" className="text-button" onClick={() => call('reply', { id: request.id, value: null })}>Skip</button></form></> : <div className="approval-actions"><button className="secondary-button" onClick={() => call('reply', { id: request.id, value: false })}>Deny</button><button className="primary-button" onClick={() => call('reply', { id: request.id, value: true })}>Allow once</button></div>}
           </div>}
           {!!session?.pendingMessages.length && <div className="queued-messages"><Clock3 size={13}/><span>{session.pendingMessages.length} queued · {session.pendingMessages[0].timing === 'after' ? 'After this turn' : 'At the next step'}: {session.pendingMessages[0].text.slice(0, 100)}</span><button onClick={() => call('clearQueue')}>Clear</button></div>}

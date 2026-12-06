@@ -501,9 +501,10 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
         onResync: () => { ui.restoreConversation?.(session); },
         onSubagent: event => { emit({ type: 'subagent.updated', ...event }); if (!flags.json) { ui.taskInput?.controls?.schedule(); if (['complete', 'error', 'cancelled'].includes(event.status)) ui.detail ? ui.detail('Agent ' + event.name + ' · ' + event.status, event.report || event.error || '') : ui.info(event.name + ' · ' + event.status); } },
         onPlan: steps => { emit({ type: 'plan.updated', steps }); ui.taskInput?.controls?.schedule(); },
-        onAsk: interactive ? async ({ question, options }) => {
+        onAsk: interactive ? async ({ question, options, wait }) => {
           await permissionsJob; stopPermission();
           try { return await withModal(async () => {
+            if (wait === false) ui.info('Rodas can keep working while you answer this question.');
             if (!options.length) return await ui.question(question);
             const selected = await ui.select(clean(question), [...options.map((value, index) => ({ value: String(index), label: clean(value) })), { value: 'custom', label: 'Type a different answer' }]);
             return selected === 'custom' ? await ui.question(question) : selected === null || selected === undefined ? null : options[Number(selected)];

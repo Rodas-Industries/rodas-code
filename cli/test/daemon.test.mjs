@@ -106,6 +106,25 @@ test('detached questions wait for reattachment and queued follow-ups use their o
   assert.equal(session.history.find(turn => turn.role === 'tool').text, 'Green');
   await assert.rejects(daemonRequest(info, '/task/' + session.id + '/control', { action: 'patch', fields: { permission: 'full-access' } }), /finished/);
 });
+
+test('CLI deferred questions keep streaming while the user answers and deliver at the next step', async t => {
+  const cwd = await environment(t); let requests = 0, stream, answerQuestion, sawText = false, delivered = false;
+  const baseUrl = await server(t, (_req, res, body) => {
+    requests++;
+    if (requests === 1) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', { tool: { name: 'ask_user', arguments: { question: 'Color?', options: ['Blue'], wait: false } } }))); }
+    else if (requests === 2) { stream = res; res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(event('response.output_text.delta', { delta: 'Independent work' })); }
+    else { delivered = JSON.stringify(body).includes('Blue'); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', { text: 'Applied answer' }))); }
+  });
+  const profile = { name: 'fixture', model: 'fixture', protocol: 'responses', baseUrl, authMode: 'none' }, session = newSession(profile, cwd);
+  const task = new DaemonTask({ profile, session, cwd, prompt: 'Work', maxSteps: 5, onAsk: question => { assert.equal(question.wait, false); return new Promise(resolve => { answerQuestion = resolve; }); }, onText: () => { sawText = true; } });
+  const running = task.run();
+  await waitFor(() => answerQuestion && stream && sawText);
+  assert.equal(requests, 2); answerQuestion('Blue');
+  await new Promise(resolve => setTimeout(resolve, 50)); assert.equal(requests, 2);
+  stream.end(event('response.completed', { response: answer('responses', { text: 'Independent work' }) }));
+  await running; assert.equal(requests, 3); assert.equal(delivered, true);
+  assert.match(session.history.find(turn => turn.role === 'user' && turn.text.includes('Answer to question')).text, /Blue/);
+});
 test('explicit stop cancels a detached turn and releases its conversation lease', async t => {
   const cwd = await environment(t); let requested = false;
   const baseUrl = await server(t, () => { requested = true; });

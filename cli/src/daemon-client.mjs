@@ -6,7 +6,7 @@ import { dataDir, runtimeCredentials } from './config.mjs';
 import { loadSession } from './session.mjs';
 
 export const DAEMON_PROTOCOL = 1;
-export const DAEMON_CAPABILITIES = ['runtime-credentials', 'gemini', 'thinking-events', 'client-identity', 'lifecycle-hooks', 'reply-attribution', 'rtk-shell', 'tool-batches', 'skill-activation', 'configurable-retries'];
+export const DAEMON_CAPABILITIES = ['runtime-credentials', 'gemini', 'thinking-events', 'client-identity', 'lifecycle-hooks', 'reply-attribution', 'rtk-shell', 'tool-batches', 'skill-activation', 'configurable-retries', 'deferred-questions'];
 export const daemonPath = () => join(dataDir(), 'daemon.json');
 const mutable = ['permission', 'taskMode', 'subagentPermission', 'goal', 'plan', 'skills', 'disabledSkills', 'pendingMessages'];
 export async function daemonRequest(info, route, body, { signal, timeout = 10000 } = {}) {
@@ -134,15 +134,21 @@ export class DaemonTask {
     if (event.name === 'request') {
       const request = event.args[0]; if (this.responded.has(request.id) || this.detached) return;
       this.responded.add(request.id);
-      try {
-        const value = request.kind === 'approve' ? await this.options.approve?.(...request.args) : await this.options.onAsk?.(request.args[0]);
-        await this.control('reply', { id: request.id, value: value ?? null });
-      } catch (error) {
-        try { await this.control('reply', { id: request.id, error: error.message }); }
-        catch { this.responded.delete(request.id); throw error; }
-      }
+      const respond = async () => {
+        if (this.detached || this.outcome) return;
+        try {
+          const value = request.kind === 'approve' ? await this.options.approve?.(...request.args) : await this.options.onAsk?.(request.args[0]);
+          if (!this.detached && !this.outcome) await this.control('reply', { id: request.id, value: value ?? null });
+        } catch (error) {
+          if (this.detached || this.outcome) return;
+          try { await this.control('reply', { id: request.id, error: error.message }); }
+          catch (failure) { this.responded.delete(request.id); this.options.onConnection?.('Unable to submit answer: ' + failure.message); }
+        }
+      };
+      this.questionJobs = (this.questionJobs || Promise.resolve()).then(respond);
       return;
     }
+    if (event.name === 'request-resolved') return;
     this.options[event.name]?.(...event.args);
   }
   async run() {

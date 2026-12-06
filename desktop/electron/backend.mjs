@@ -437,7 +437,7 @@ export class DesktopBackend extends EventEmitter {
     else if (event.name === 'resync') { this.session = item; this.liveText = args[1]; this.liveThinking = args[2]; this.activity = args[3]; }
     else if (event.name === 'onText') { this.liveText += item; this.liveThinking = ''; }
     else if (event.name === 'onThinking' && !this.liveText) this.liveThinking = (this.liveThinking + item).slice(-12000);
-    else if (event.name === 'onActivity') this.activity = item;
+    else if (event.name === 'onActivity') { this.activity = item; this.status = item === 'Waiting for your answer' || this.requests.some(request => request.blocking !== false) ? 'waiting' : 'running'; }
     else if (event.name === 'onDiagnostics' && item.retry) {
       if (item.resetOutput) { this.liveText = ''; this.liveThinking = ''; }
       this.activity = 'Retry ' + item.retry.attempt + '/' + item.retry.maxRetries + (item.retry.status ? ' after HTTP ' + item.retry.status : '') + ' in ' + (item.retry.delayMs / 1000).toFixed(1) + 's';
@@ -446,7 +446,8 @@ export class DesktopBackend extends EventEmitter {
     else if (event.name === 'onResult') this.tool = null;
     else if (event.name === 'onContext') this.context = item;
     else if (event.name === 'onStep') { this.liveText = ''; this.liveThinking = ''; this.activity = 'Waiting for provider'; }
-    else if (event.name === 'request') { this.requests = [...this.requests.filter(request => request.id !== item.id), item]; this.status = 'waiting'; }
+    else if (event.name === 'request') { this.requests = [...this.requests.filter(request => request.id !== item.id), item]; if (item.blocking !== false) this.status = 'waiting'; }
+    else if (event.name === 'request-resolved') { this.requests = this.requests.filter(request => request.id !== item.id); this.status = item.status; }
     else if (event.name === 'done') {
       this.session = item.session; this.status = item.error ? 'error' : 'complete'; this.error = item.error || '';
       this.liveText = ''; this.liveThinking = ''; this.tool = null; this.requests = [];

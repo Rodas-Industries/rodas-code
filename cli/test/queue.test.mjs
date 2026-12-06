@@ -23,7 +23,7 @@ test('message queue separates steering and deferred messages, preserves FIFO, an
 });
 
 for (const protocol of ['messages', 'responses', 'chat-completions']) {
-  test(`${protocol}: Enter steering received during generation skips obsolete calls before any file change`, async t => {
+  test(`${protocol}: Enter steering received during generation waits for the generated tool step to finish`, async t => {
     const cwd = await workspace(t), profile = profileFor(protocol), session = newSession(profile, cwd), queue = new MessageQueue(() => session);
     let requests = 0; const sent = [], payloads = [];
     await runAgent({ profile, session, cwd, prompt: 'Write a file', mode: 'auto-edit', persist, hasSteering: () => queue.items.some(item => item.timing === 'steer'), takeSteering: () => queue.take('steer'), onSteering: item => sent.push(item.text), fetcher: async (_, options) => {
@@ -34,13 +34,13 @@ for (const protocol of ['messages', 'responses', 'chat-completions']) {
       }
       return Response.json(answer(protocol, { text: 'Understood: inspecting only.' }));
     } });
-    assert.equal(requests, 2); await assert.rejects(readFile(join(cwd, 'obsolete.txt')), { code: 'ENOENT' });
-    assert.equal(session.history[2].isError, true); assert.match(session.history[2].text, /Skipped before execution/);
+    assert.equal(requests, 2); assert.equal(await readFile(join(cwd, 'obsolete.txt'), 'utf8'), 'must not write');
+    assert.ok(!session.history[2].isError);
     assert.deepEqual(sent, ['Do not write. Inspect only.']); assert.equal(queue.items[0].text, 'Review later');
     assert.ok(JSON.stringify(payloads[1]).includes('Do not write. Inspect only.'));
     assert.deepEqual(session.history.map(turn => turn.role), ['user', 'assistant', 'tool', 'user', 'assistant']);
   });
-  test(`${protocol}: steering after the first tool skips the rest of the batch and pairs every native call`, async t => {
+  test(`${protocol}: steering after the first tool finishes the batch and pairs every native call`, async t => {
     const cwd = await workspace(t), profile = profileFor(protocol), session = newSession(profile, cwd), queue = new MessageQueue(() => session);
     const first = normalize(protocol, answer(protocol, { tool: { name: 'list_files', arguments: { path: '.', recursive: false } } }));
     const second = normalize(protocol, answer(protocol, { tool: { name: 'write_file', arguments: { path: 'skip.txt', content: 'skip' } } }));
@@ -51,9 +51,9 @@ for (const protocol of ['messages', 'responses', 'chat-completions']) {
     let requests = 0, results = 0;
     await runAgent({ profile, session, cwd, prompt: 'Inspect then write', mode: 'auto-edit', persist, hasSteering: () => queue.items.length > 0, takeSteering: () => queue.take('steer'), onResult: () => { if (++results === 1) queue.enqueue('Stop the planned writes', 'steer'); }, fetcher: async () => Response.json(++requests === 1 ? data : answer(protocol, { text: 'Replanned.' })) });
     const outputs = session.history.filter(turn => turn.role === 'tool');
-    assert.deepEqual(outputs.map(turn => [turn.callId, !!turn.isError]), [['tool_1', false], ['tool_2', true]]);
+    assert.deepEqual(outputs.map(turn => [turn.callId, !!turn.isError]), [['tool_1', false], ['tool_2', false]]);
     assert.equal(session.history.at(-2).text, 'Stop the planned writes');
-    await assert.rejects(readFile(join(cwd, 'skip.txt')), { code: 'ENOENT' });
+    assert.equal(await readFile(join(cwd, 'skip.txt'), 'utf8'), 'skip');
   });
 }
 

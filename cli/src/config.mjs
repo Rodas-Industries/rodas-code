@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.9.1';
+export const VERSION = '0.9.9.2';
 export const DEFAULT_MAX_STEPS = 30;
 export const DEFAULT_MAX_RETRIES = 5;
 export function validateMaxRetries(value) {
