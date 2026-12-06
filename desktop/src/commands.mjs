@@ -1,4 +1,5 @@
 export const commands = [
+  ['/mcp', 'Configure MCP servers', 'mcp'],
   ['/protocol', 'Set this model’s API protocol', 'protocol'],
   ['/model', 'Choose a model', 'model'], ['/reasoning', 'Set reasoning effort', 'reasoning'], ['/settings', 'Providers and API keys', 'settings'],
   ['/permissions', 'Conversation permissions', 'permissions'], ['/plan', 'Switch to Plan mode', 'plan'],

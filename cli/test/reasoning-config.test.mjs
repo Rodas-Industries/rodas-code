@@ -7,6 +7,21 @@ import { defaults, saveConfig, loadConfig, validateProfile } from '../src/config
 import { commandCompletions } from '../src/commands.mjs';
 import { workspace } from './helpers.mjs';
 
+test('Sol, Neon and Hydrogen alias levels route through each native protocol and respect metadata', () => {
+  for (const model of ['gpt-6.1-sol', 'gpt-6.2-sol', 'gemini-4-neon', 'gemini-4-hydrogen']) {
+    const levels = model.startsWith('gpt') ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high', 'xhigh'];
+    for (const protocol of ['responses', 'chat-completions', ...(model.startsWith('gemini') ? ['gemini', 'gemini-interactions'] : [])]) {
+      const p = profile(model, protocol);
+      assert.deepEqual(reasoningCapabilities(p).levels, levels);
+      assert.deepEqual(reasoningCapabilities(p, { supported_reasoning_efforts: ['low', 'high'] }).levels, ['low', 'high']);
+      for (const effort of levels) {
+        const request = buildRequest({ ...p, reasoning: effort }, [{ role: 'user', text: 'Hello' }], [], 'system');
+        assert.equal(protocol === 'responses' ? request.body.reasoning.effort : protocol === 'chat-completions' ? request.body.reasoning_effort : protocol === 'gemini' ? request.body.generationConfig.thinkingConfig.thinkingLevel : request.body.generation_config.thinking_level, effort);
+      }
+    }
+  }
+});
+
 function profile(model, protocol = 'responses', settings = {}) { return { name: 'fixture', model, protocol, baseUrl: 'https://fixture.invalid/v1', ...settings }; }
 async function environment(t, model = 'claude-fable-5-2', protocol = 'messages') {
   const home = await workspace(t), previous = process.env.RODAS_HOME; process.env.RODAS_HOME = home;

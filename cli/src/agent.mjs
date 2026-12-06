@@ -16,6 +16,7 @@ import { taskMode, taskModePrompt, effectivePermission, validateTaskMode } from 
 import { detectRtk, offerRtk, rtkPrompt } from './rtk.mjs';
 
 async function baseSystemPrompt(cwd, { skills, session = {}, noTools = false, mode = 'ask' } = {}) {
+  if (session.chatOnly) return `You are Rodas, a helpful assistant in a conversation without a project folder. Answer questions and use the available conversation, search, skill, and MCP tools when useful. No project is open. Project file tools, shell commands, and subagents are unavailable. MCP tools can still access their configured services and require the normal permissions. Never claim to have accessed files or executed tools without successful results. Permission mode: ${mode}.` + (skills ? skills.prompt(session, noTools) : '') + goalPrompt(session);
   let instructions = '\n\nWorkspace instruction discovery: Before reading a nested AGENTS.md, discover that it exists by listing the relevant directory. Do not issue speculative read_file or shell reads for instruction files. A missing AGENTS.md is normal; continue the task without it. Root instruction status below is refreshed before each model request.';
   const permissions = mode === 'full-access' ? 'Shell commands and file edits are permitted without approval.' : mode === 'read-only' ? 'File edits and shell execution are denied.' : mode === 'auto-edit' ? 'File edits are permitted; shell commands require approval.' : 'File edits and shell commands require approval.';
   instructions += '\n\nCode style: Write readable, maintainable code using normal multiline formatting. Do not compress function bodies, control flow, or multiple statements onto one line to save output tokens. Follow the existing conventions and configured formatter in the files you edit. Small, clear expressions may remain on one line when consistent with the project. User and workspace instructions take precedence over these defaults. Avoid unrelated formatting changes.';
@@ -45,7 +46,7 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
   await skills.discover(); await skills.restore(session); await skills.mentions(prompt, session, onSkill);
   validateGoal(session.goal);
   if (recoverSession(session)) await persist(session);
-  const rtk = noTools || session.isSubagent ? { available: false } : { ...await detectRtk() };
+  const rtk = noTools || session.isSubagent || session.chatOnly ? { available: false } : { ...await detectRtk() };
   const buildSystem = async () => await systemPrompt(cwd, { mode: getMode(), session }) + skills.prompt(session, noTools) + planPrompt(session) + subagentPrompt(session) + (noTools ? '' : rtkPrompt(rtk) + '\nWhen useful, include multiple tool calls in the same model response to save provider round trips, time, and context. Prefer batching independent file reads, searches, and inspections whose arguments are already known. After listing a directory, group relevant reads you can identify. Batching is an optimization, not a quota: a single call is appropriate when the next action depends on its result. Do not read unnecessary files merely to fill a batch. The harness supports up to 32 calls in one response, executes the batch in order, and returns all results together. Wait for results before issuing dependent calls. Never batch speculative edits, bypass approvals, or invent tool outputs.');
   let system = await buildSystem();
   const checkpoints = checkpointStore || new CheckpointStore({ session, cwd, persist });
@@ -88,7 +89,7 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
   if (prompt !== undefined) session.history.push({ role: 'user', text: prompt });
   await persist(session);
   let previousTaskMode = taskMode(session);
-  const toolDefinitions = () => noTools ? [] : [...TOOL_DEFINITIONS.filter(tool => (!session.isSubagent || tool.name !== 'run_command') && (taskMode(session) !== 'plan' || !['write_file', 'edit_file', 'run_command'].includes(tool.name))), SKILL_TOOL, PLAN_TOOL, ...(!session.isSubagent ? [QUESTION_TOOL] : []), ...(session.goal ? [GOAL_TOOL] : []), ...(!session.isSubagent && session.subagentPermission && session.subagentPermission !== 'disabled' ? SUBAGENT_TOOLS : []), ...(taskMode(session) === 'plan' ? [] : mcp.definitions)];
+  const toolDefinitions = () => noTools ? [] : [...TOOL_DEFINITIONS.filter(tool => (!session.chatOnly || tool.name === 'web_search') && (!session.isSubagent || tool.name !== 'run_command') && (taskMode(session) !== 'plan' || !['write_file', 'edit_file', 'run_command'].includes(tool.name))), SKILL_TOOL, PLAN_TOOL, ...(!session.isSubagent ? [QUESTION_TOOL] : []), ...(session.goal ? [GOAL_TOOL] : []), ...(!session.chatOnly && !session.isSubagent && session.subagentPermission && session.subagentPermission !== 'disabled' ? SUBAGENT_TOOLS : []), ...(taskMode(session) === 'plan' ? [] : mcp.definitions)];
   const definitions = toolDefinitions();
   let lastBatch, repeatedBatches = 0;
   const compact = force => compactSession({ profile, session, system, tools: definitions, signal, fetcher, persist, onCompact, force, request: options => requestModel(options, 'compaction'), beforeCompact: payload => emitHook('PreCompact', payload), afterCompact: payload => emitHook('PostCompact', payload) });
@@ -156,7 +157,8 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
               rtkNotice = await offerRtk({ status: rtk, session, ask: onAsk, signal, persist, execute: args => tools.execute('run_command', args) });
               signal?.throwIfAborted();
             }
-            if (SUBAGENT_TOOLS.some(tool => tool.name === call.name)) result = session.isSubagent ? { text: 'Subagents cannot delegate.', isError: true } : await hub.execute(call.name, call.arguments);
+            if (session.chatOnly && (TOOL_DEFINITIONS.some(tool => tool.name === call.name && tool.name !== 'web_search') || SUBAGENT_TOOLS.some(tool => tool.name === call.name))) result = { text: 'Open a project folder before using project tools.', isError: true };
+            else if (SUBAGENT_TOOLS.some(tool => tool.name === call.name)) result = session.isSubagent ? { text: 'Subagents cannot delegate.', isError: true } : await hub.execute(call.name, call.arguments);
             else if (session.isSubagent && call.name === 'run_command') result = { text: 'Shell execution is disabled for subagents.', isError: true };
             else result = call.name === 'ask_user' ? await askUser(call.arguments, session.isSubagent ? undefined : onAsk, signal) : call.name === 'update_plan' ? updatePlan(session, call.arguments) : call.name === 'update_goal' ? updateGoal(session, call.arguments) : call.name === 'load_skill' ? await skills.execute(call.arguments, session, onSkill, { authorize: authorizeSkill, signal }) : mcp.has(call.name) ? await mcp.execute(call.name, call.arguments, { signal, permit }) : await tools.execute(call.name, call.arguments);
             if (rtkNotice) result = { ...result, text: rtkNotice + '\n\n' + result.text };

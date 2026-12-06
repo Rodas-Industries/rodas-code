@@ -7,6 +7,30 @@ import { DesktopBackend, publicSession } from '../electron/backend.mjs';
 import { KeyVault } from '../electron/vault.mjs';
 import { config, sessions, daemon, locks } from '../electron/engine.mjs';
 import { server, answer, event } from '../../cli/test/helpers.mjs';
+import { toolName } from '../../cli/src/mcp.mjs';
+
+for (const chatOnly of [true, false]) test('desktop calls configured HTTP MCP tools with projectless chat ' + chatOnly, async t => {
+  let calls = 0, requests = 0;
+  const mcpUrl = await server(t, (req, res, message) => {
+    if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
+    if (!Object.hasOwn(message, 'id')) { res.writeHead(202); res.end(); return; }
+    const result = message.method === 'initialize' ? { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } } : message.method === 'tools/list' ? { tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] } : (calls++, { content: [{ type: 'text', text: 'MCP result' }] });
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  });
+  const baseUrl = await server(t, (_req, res, body) => {
+    assert.ok(body.tools.some(tool => tool.name === toolName('fixture', 'echo')));
+    assert.equal(body.tools.some(tool => tool.name === 'read_file'), !chatOnly);
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', ++requests === 1 ? { tool: { name: toolName('fixture', 'echo'), arguments: { text: 'Hello' } } } : { text: 'MCP worked' })));
+  });
+  const { backend } = await fixture(t, { baseUrl, confirm: async () => true });
+  if (chatOnly) await backend.dispatch('useChatWorkspace');
+  await backend.dispatch('newSession'); await backend.dispatch('setPermission', { permission: 'full-access' });
+  await backend.dispatch('mcp', { action: 'save', name: 'fixture', server: { url: mcpUrl + '/mcp' } });
+  await backend.dispatch('send', { text: 'Use MCP' });
+  await waitFor(() => backend.status === 'complete' || backend.status === 'error');
+  assert.equal(backend.error || '', ''); assert.equal(calls, 1); assert.equal(requests, 2);
+  assert.ok(backend.session.history.some(turn => turn.role === 'tool' && turn.text === 'MCP result'));
+});
 
 const waitFor = async predicate => {
   const end = Date.now() + 20000;
@@ -33,6 +57,43 @@ async function fixture(t, { baseUrl = 'http://127.0.0.1:1/v1', protocol = 'respo
   });
   return { root, project, backend, vault };
 }
+test('chat without a project sends, resumes, and persists alongside project conversations', async t => {
+  const baseUrl = await server(t, (_req, res, body) => {
+    assert.ok(!body.tools.some(tool => tool.name === 'read_file'));
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', { text: 'Hello without a project' })));
+  });
+  const { backend, root, vault, project } = await fixture(t, { baseUrl });
+  await backend.dispatch('useChatWorkspace');
+  assert.equal(backend.project, null);
+  await backend.dispatch('send', { text: 'Hello' });
+  await waitFor(() => backend.status === 'complete');
+  const id = backend.session.id;
+  assert.equal(backend.session.chatOnly, true);
+  assert.ok(backend.view().sessions.some(item => item.id === id && item.chatOnly));
+  await backend.close();
+  const reopened = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => reopened.close());
+  await reopened.initialize();
+  assert.equal(reopened.error || '', '');
+  assert.equal(reopened.project, null); assert.equal(reopened.session.id, id);
+  assert.equal(reopened.view().session.history.at(-1).text, 'Hello without a project');
+  await reopened.addProject(project); await reopened.dispatch('newSession');
+  assert.equal(reopened.session.chatOnly, undefined);
+  await reopened.dispatch('openSession', { id }); assert.equal(reopened.project, null);
+});
+
+test('desktop MCP settings validate, persist, toggle and remove shared servers without exposing environment secrets', async t => {
+  const { backend } = await fixture(t);
+  await backend.dispatch('mcp', { action: 'save', name: 'fixture', server: { command: process.execPath, args: ['fixture.mjs'], env: { TOKEN: 'private-fixture' } } });
+  assert.ok(!JSON.stringify(await backend.dispatch('mcp')).includes('private-fixture'));
+  await backend.dispatch('mcp', { action: 'save', name: 'fixture', server: { command: process.execPath, args: ['next.mjs'] } });
+  const saved = JSON.parse(await readFile(join(config.dataDir(), 'mcp.json'), 'utf8'));
+  assert.equal(saved.mcpServers.fixture.env.TOKEN, 'private-fixture');
+  await assert.rejects(backend.dispatch('mcp', { action: 'save', name: '__proto__', server: { command: 'node' } }));
+  assert.equal((await backend.dispatch('mcp', { action: 'disable', name: 'fixture' })).servers[0].enabled, false);
+  assert.equal((await backend.dispatch('mcp', { action: 'enable', name: 'fixture' })).servers[0].enabled, true);
+  assert.equal((await backend.dispatch('mcp', { action: 'remove', name: 'fixture' })).servers.length, 0);
+});
+
 test('state excludes native payloads and reconstructs uncompacted full history', () => {
   const session = { id: 'test', history: [{ role: 'user', text: 'summary', compacted: true }, { role: 'assistant', text: 'answer', native: { private: 'opaque' } }], compactions: [{ history: [{ role: 'user', text: 'original' }] }] };
   const view = publicSession(session);

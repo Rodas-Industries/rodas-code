@@ -26,6 +26,12 @@ function parseVersion(value) {
 }
 function compareVersions(a, b) {
   for (let i = 0; i < 3; i++) { if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i] ? 1 : -1; }
+  const revision = value => value.pre.length === 1 && /^\d+$/.test(value.pre[0]) ? value.pre[0] : value.pre.length === 0 ? '0' : null;
+  const leftRevision = revision(a), rightRevision = revision(b);
+  if (leftRevision !== null && rightRevision !== null) {
+    if (leftRevision.length !== rightRevision.length) return leftRevision.length > rightRevision.length ? 1 : -1;
+    return leftRevision === rightRevision ? 0 : leftRevision > rightRevision ? 1 : -1;
+  }
   if (!a.pre.length || !b.pre.length) return a.pre.length === b.pre.length ? 0 : a.pre.length ? -1 : 1;
   for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
     const left = a.pre[i], right = b.pre[i];

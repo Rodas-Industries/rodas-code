@@ -36,6 +36,24 @@ async function localHub(t, extra = {}) {
 }
 const allow = async () => {};
 
+test('chat without a project keeps MCP and questions but refuses project tools', async t => {
+  const { hub, cwd } = await localHub(t);
+  const profile = { name: 'test', protocol: 'responses', model: 'fixture', baseUrl: 'https://fixture.invalid/v1' };
+  const session = { ...newSession(profile, cwd), chatOnly: true };
+  let requests = 0;
+  await runAgent({ profile, session, prompt: 'Use MCP', cwd, mode: 'full-access', mcp: hub, hooks: [], persist: async () => {}, fetcher: async (_, init) => {
+    const body = JSON.parse(init.body);
+    assert.ok(!body.tools.some(tool => tool.name === 'read_file' || tool.name === 'run_command'));
+    assert.ok(body.tools.some(tool => tool.name === 'ask_user'));
+    assert.ok(body.tools.some(tool => tool.name === toolName('fixture', 'echo')));
+    requests++;
+    return Response.json(answer('responses', requests === 1 ? { tool: { name: 'write_file', arguments: { path: 'blocked.txt', content: 'blocked' } } } : requests === 2 ? { tool: { name: toolName('fixture', 'echo'), arguments: { text: 'chat' } } } : { text: 'Done' }));
+  } });
+  assert.equal(requests, 3);
+  assert.ok(session.history.some(turn => turn.role === 'tool' && turn.isError && turn.text.includes('Open a project')));
+  assert.ok(session.history.some(turn => turn.role === 'tool' && turn.text === 'MCP echo: chat'));
+});
+
 test('MCP stdio initializes a real subprocess, paginates tools and calls namespaced tools', async t => {
   const { hub } = await localHub(t); let approvals = 0;
   await hub.connect({ permit: async kind => { assert.equal(kind, 'mcp'); approvals++; } });

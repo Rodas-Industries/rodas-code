@@ -1,6 +1,12 @@
 # Rodas Desktop preview
 
-An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.7 and are attached to the same GitHub release. Desktop is an early preview.
+An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.8 and are attached to the same GitHub release. Desktop is an early preview.
+
+Use **Chat without a project** in the workspace sidebar to talk without opening a folder. Conversations preserve their history when resumed. MCP, search, questions, and skills remain available; project file tools and shell commands require a project.
+
+Open **Settings > MCP servers and tools**, the sidebar **MCP** button, or `/mcp` to add a command-based or HTTP server, edit it, enable or disable it, or remove it. Desktop and CLI share MCP configuration. Connections and calls follow conversation permissions. Changes apply on the next turn.
+
+Reasoning defaults include low through max for GPT 6.1 Sol and 6.2 Sol, low through xhigh for Gemini 4 Neon and Hydrogen, and the existing model-specific Claude options. Provider capability metadata takes precedence.
 
 ## Development
 

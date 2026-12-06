@@ -6,7 +6,7 @@ Rodas is a terminal coding agent with file editing, shell tools, MCP, and persis
 
 Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with the official MCP SDK for external tools. No build step.
 
-## in 0.9.7
+## in 0.9.8
 
 - 50 bundled skills, including HTML, CSS, JavaScript, TypeScript, React, forms, layout, accessibility, Windows compatibility, testing, packaging, and release workflows.
 - Successful agent skill loading activates and saves the skill for subsequent requests. Full access permits automatic activation; other modes request confirmation. Explicit user activation through /skills use or $skill-name remains available.
@@ -68,7 +68,7 @@ The hosted router and profiles created from the Rodas Router preset are detected
 - Broader workspace search and detection of repeated tool loops that make no progress.
 
 ~~~text
-◆ Rodas v0.9.7  coding agent
+◆ Rodas v0.9.8  coding agent
 
   your-model-alias · rodas · responses
   ~/work/my-project
@@ -135,7 +135,7 @@ Build a shareable npm tarball:
 
 ~~~sh
 npm pack
-npm install --global ./rodas-cli-0.9.7.tgz
+npm install --global ./rodas-cli-0.9.8.tgz
 ~~~
 
 `npm pack` runs syntax checks and the test suite first. The tarball contains the executable, source modules, README, license, and dependency declarations. npm installs its MCP SDK dependencies automatically. It includes no local configuration, tests, or credentials. You can share this tarball directly.
@@ -180,15 +180,15 @@ To publish and test an update:
 
 1. Push the versioned code and `.github/workflows/release.yml` to `Rodas-Industries/rodas-code`.
 2. On GitHub, open **Releases**, choose **Create a new release** or **Draft a new release**, and create a tag matching the package version, such as `v0.9.5`, from that commit. Mark `0.x` releases as prereleases. For preview versions after 1.0, use a prerelease suffix such as `v1.1.0-beta.1` and mark the release as a prerelease. Publish stable versions such as `v1.0.0` with the prerelease option unchecked.
-3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.7.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
+3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.8.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
 4. From an older installed CLI, run `rodas update check`. This checks immediately, bypassing the one-hour startup cache, and leaves the installation unchanged.
 5. Run `rodas update` to test downloading, verifying, and installing that release, then run `rodas --version` to confirm the installed version.
 
 Publishing to npm is separate and is not required for GitHub updates. If GitHub Actions is unavailable, you can run `npm pack`, calculate the archive's SHA256, and attach the archive and a `SHA256SUMS` file to the release yourself. Each checksum line must contain the hash, two spaces, and the archive filename.
 
-After renaming the GitHub repository, installations through `0.9.4` may need a one-time manual install of `rodas-cli-0.9.7.tgz`: those older updaters validate release asset URLs against the former repository path. Version `0.9.5` and later use the new repository directly.
+After renaming the GitHub repository, installations through `0.9.4` may need a one-time manual install of `rodas-cli-0.9.8.tgz`: those older updaters validate release asset URLs against the former repository path. Version `0.9.5` and later use the new repository directly.
 
-The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.7.tgz`. Later preview releases can then be discovered through the updater.
+The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.8.tgz`. Later preview releases can then be discovered through the updater.
 
 ## Start with Rodas Router
 
@@ -396,7 +396,7 @@ Use /thinking to toggle thinking previews, or /thinking on, /thinking off, and /
 
 Thinking events are supported for Anthropic Messages, Responses, compatible Chat Completions providers that return reasoning_content or reasoning, and both native Gemini protocols. Responses requests with a configured reasoning effort request an automatic reasoning summary. Gemini Interactions requests automatic thought summaries, and generateContent requests thoughts when a native thinking configuration is set. A provider that exposes no readable thinking still gets the animated waiting indicator. Daemon reconnects restore the current activity and available thinking preview without starting another generation.
 
-Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.7 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. The live response preview scrolls with the transcript. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
+Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.8 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. The live response preview scrolls with the transcript. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
 
 Press **Shift+Tab** to switch between **Edit** and the visibly marked **Plan mode**, including while working. You can also use /task-mode plan or /task-mode edit. Plan mode enforces read-only file inspection: file writes, shell commands, MCP calls, and shell hooks are blocked even with full-access permissions. Switching modes affects the next tool boundary. The mode is saved with the conversation. In Edit mode the agent can still maintain a plan with update_plan without asking you to switch modes.
 
@@ -650,3 +650,5 @@ Use /protocol to choose the API protocol for the selected model and provider. Di
 
 MIT licensed.
 
+
+Reasoning defaults now include low, medium, high, xhigh, and max for GPT 6.1 Sol and 6.2 Sol; Gemini 4 Neon and Hydrogen offer low, medium, high, and xhigh. Provider metadata and per-model settings take precedence. The Rodas updater treats a numeric revision such as 0.9.7-1 as newer than 0.9.7; named prereleases keep their normal ordering. Existing installed updaters receive this comparison behavior after updating.

@@ -1,11 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { removableFailedMessages } from './failed-messages.mjs';
-import { config as core, sessions, daemon, models, locks, accounts, reasoning, skills as skillApi } from './engine.mjs';
+import { config as core, sessions, daemon, models, locks, accounts, reasoning, skills as skillApi, mcp as mcpApi } from './engine.mjs';
 
-export const ACTIONS = new Set(['bootstrap', 'models', 'openSession', 'newSession', 'deleteSession', 'deleteFailedMessage', 'send', 'continueTask', 'skills', 'configure', 'cancel', 'reply', 'setMode', 'setPermission', 'setSubagents', 'switchModel', 'setReasoning', 'setProtocol', 'saveProvider', 'refreshAccount', 'clearQueue']);
+export const ACTIONS = new Set(['bootstrap', 'models', 'openSession', 'newSession', 'deleteSession', 'deleteFailedMessage', 'send', 'continueTask', 'skills', 'configure', 'mcp', 'useChatWorkspace', 'cancel', 'reply', 'setMode', 'setPermission', 'setSubagents', 'switchModel', 'setReasoning', 'setProtocol', 'saveProvider', 'refreshAccount', 'clearQueue']);
 const permissions = ['ask', 'read-only', 'auto-edit', 'full-access'];
 const active = status => ['running', 'waiting', 'reconnecting'].includes(status);
 export function string(value, label, max = 100000) {
@@ -47,7 +47,9 @@ export class DesktopBackend extends EventEmitter {
     this.preferences = await this.api.core.readJson(this.statePath, { projects: [] });
     if (!Array.isArray(this.preferences.projects)) this.preferences.projects = [];
     await this.reloadConfig();
-    this.project = this.preferences.project || this.preferences.projects[0] || null;
+    this.chatWorkspace = join(this.api.core.dataDir(), 'desktop-chat');
+    await mkdir(this.chatWorkspace, { recursive: true });
+    this.project = Object.hasOwn(this.preferences, 'project') ? this.preferences.project : this.preferences.projects[0] || null;
     await this.refreshIndex();
     if (this.preferences.sessionId && this.index.some(item => item.id === this.preferences.sessionId)) {
       try { await this.openSession({ id: this.preferences.sessionId }); }
@@ -108,6 +110,30 @@ export class DesktopBackend extends EventEmitter {
     this.timer = setTimeout(() => { this.timer = null; this.emit('state', this.view()); }, 40);
   }
   async bootstrap() { await this.refreshIndex(); return this.view(); }
+  async useChatWorkspace() {
+    await this.detach(); this.session = null; this.project = null;
+    await this.remember(); await this.refreshIndex(); this.changed(); return this.view();
+  }
+  async mcp({ action = 'list', name, server } = {}) {
+    if (!['list', 'save', 'remove', 'enable', 'disable'].includes(action)) throw new Error('Invalid MCP action.');
+    const config = await mcpApi.loadMcpConfig();
+    if (action !== 'list') {
+      string(name, 'MCP server name', 40);
+      if (action === 'save') {
+        mcpApi.validateServer(name, server);
+        const existing = config.mcpServers[name];
+        const next = { ...structuredClone(server), ...(existing?.env ? { env: existing.env } : {}) };
+        mcpApi.validateServer(name, next);
+        config.mcpServers = { ...config.mcpServers, [name]: next };
+      } else {
+        if (!Object.hasOwn(config.mcpServers, name)) throw new Error('MCP server not found.');
+        if (action === 'remove') delete config.mcpServers[name];
+        else config.mcpServers[name].enabled = action === 'enable';
+      }
+      await mcpApi.saveMcpConfig(config);
+    }
+    return { servers: Object.entries(config.mcpServers).map(([name, server]) => ({ name, command: server.command, args: server.args || [], url: server.url, bearerEnv: server.bearerEnv, cwd: server.cwd, enabled: server.enabled !== false, timeoutMs: server.timeoutMs })) };
+  }
   profile(name, model, protocol) {
     const p = this.api.core.withCredentials(this.config, name);
     if (model !== undefined) { if (typeof model !== 'string' || model.length > 512) throw new Error('Invalid model.'); p.model = model; }
@@ -122,10 +148,10 @@ export class DesktopBackend extends EventEmitter {
     this.changed(); return catalog;
   }
   async newSession({ provider, model } = {}) {
-    if (!this.project) throw new Error('Open a project folder first.');
     await this.detach(); await this.reloadConfig();
     const profile = this.profile(provider || this.config.activeProfile, model);
-    this.session = this.api.sessions.newSession(profile, this.project);
+    this.session = this.api.sessions.newSession(profile, this.project || this.chatWorkspace);
+    if (!this.project) this.session.chatOnly = true;
     this.session.permission = 'ask'; this.session.taskMode = 'edit'; this.session.subagentPermission = 'disabled';
     await this.leases.acquire(this.session.id); await this.api.sessions.saveSession(this.session);
     this.account.setProfile(profile); await this.remember(); await this.refreshIndex(); this.changed(); return this.view();
@@ -152,26 +178,25 @@ export class DesktopBackend extends EventEmitter {
     await this.detach(); await this.reloadConfig();
     const running = await this.api.daemon.findActiveTask(id, metadata.cwd);
     if (running) {
-      this.session = running.session; this.project = metadata.cwd; this.adopt(running);
+      this.session = running.session; this.project = running.session.chatOnly ? null : metadata.cwd; this.adopt(running);
       this.info = running.info; this.subscribe();
     } else {
       const profile = this.profile(metadata.profile, metadata.model, metadata.protocol);
       try { this.session = await this.api.sessions.loadSession(id, profile, metadata.cwd, { leases: this.leases }); }
       catch (error) { await this.leases.release(id); throw error; }
-      this.project = metadata.cwd;
+      this.project = this.session.chatOnly ? null : metadata.cwd;
     }
     this.account.setProfile(this.profile(this.session.profile, this.session.model, this.session.protocol));
     await this.remember(); this.changed(); return this.view();
   }
   async skills({ action = 'list', name, source } = {}) {
     if (!['list', 'show', 'use', 'off', 'add'].includes(action)) throw new Error('Use /skills [list|show|use|off|add] [name/path].');
-    if (!this.project) throw new Error('Open a project folder first.');
-    const library = new skillApi.SkillLibrary({ cwd: this.project });
+    const library = new skillApi.SkillLibrary({ cwd: this.project || this.chatWorkspace });
     await library.discover();
     let detail;
     if (action === 'add') {
       string(source, 'skill folder', 4096);
-      await skillApi.installSkill(source, { cwd: this.project });
+      await skillApi.installSkill(source, { cwd: this.project || this.chatWorkspace });
       await library.discover();
     } else if (action !== 'list') {
       string(name, 'skill name', 64);
@@ -439,5 +464,5 @@ export class DesktopBackend extends EventEmitter {
     const profile = this.profile(this.session.profile, this.session.model, this.session.protocol);
     this.session = await this.api.sessions.loadSession(this.session.id, profile, this.session.cwd, { leases: this.leases });
   }
-  async close() { this.closed = true; clearTimeout(this.timer); this.account.close(); await this.detach(); }
+  async close() { this.closed = true; clearTimeout(this.timer); this.account.close(); await this.serial.catch(() => {}); await this.detach(); }
 }

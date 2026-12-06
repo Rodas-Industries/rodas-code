@@ -16,7 +16,7 @@ export async function manageReasoning(config, profile, ui, action = '', metadata
     else {
       const backend = profile.protocol === 'messages' ? await ui.select('Thinking controls for ' + profile.model, [{ value: 'adaptive', label: 'Adaptive thinking and effort', description: 'Modern Anthropic models' }, { value: 'budget', label: 'Thinking token budget', description: 'Older Anthropic models with enabled thinking' }], { initial: capabilities.mode }) : capabilities.mode;
       if (!backend) return profile;
-      const offered = profile.protocol.startsWith('gemini') ? REASONING_LEVELS.filter(level => !['xhigh', 'max', ...(profile.protocol === 'gemini-interactions' ? ['none'] : [])].includes(level)) : REASONING_LEVELS;
+      const offered = profile.protocol.startsWith('gemini') ? REASONING_LEVELS.filter(level => !['max', ...(profile.protocol === 'gemini-interactions' ? ['none'] : [])].includes(level)) : REASONING_LEVELS;
       const levels = await ui.multiselect('Supported reasoning levels for ' + profile.name + ' / ' + profile.model, offered.map(value => ({ value, label: value, description: descriptions[value] })), { checked: capabilities.levels });
       if (levels === null) return profile;
       const previous = current[profile.model] || {};

@@ -3,6 +3,8 @@ const claudeSource = 'https://platform.claude.com/docs/en/build-with-claude/effo
 const openaiSource = 'https://developers.openai.com/api/docs/guides/reasoning';
 const geminiSource = 'https://ai.google.dev/gemini-api/docs/thinking';
 export const REASONING_MODELS = [
+  { models: ['gpt-6.1-sol', 'gpt-6.2-sol'], levels: ['low', 'medium', 'high', 'xhigh', 'max'], mode: 'effort', source: 'Rodas alias defaults; provider metadata takes precedence' },
+  { models: ['gemini-4-neon', 'gemini-4-hydrogen'], levels: ['low', 'medium', 'high', 'xhigh'], mode: 'level', source: 'Rodas alias defaults; provider metadata takes precedence' },
   { models: ['claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5', 'claude-mythos-5-2', 'claude-mythos-5-1', 'claude-mythos-5', 'claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5'], levels: ['low', 'medium', 'high', 'xhigh', 'max'], mode: 'adaptive', source: claudeSource },
   { models: ['claude-opus-4-6', 'claude-sonnet-4-6', 'claude-mythos-preview'], levels: ['low', 'medium', 'high', 'max'], mode: 'adaptive', source: claudeSource },
   { models: ['claude-opus-4-5'], levels: ['low', 'medium', 'high'], mode: 'budget', source: claudeSource },

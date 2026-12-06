@@ -42,7 +42,7 @@ export async function listSessions() {
   let files; try { files = await readdir(join(dataDir(), 'sessions')); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   const sessions = [];
   for (const file of files.filter(f => /^[a-f0-9-]{36}\.json$/.test(f))) {
-    try { const session = await readJson(join(dataDir(), 'sessions', file)); sessions.push({ id: session.id, updatedAt: session.updatedAt, cwd: session.cwd, profile: session.profile, protocol: session.protocol, model: session.model, title: session.title || session.history.find(t => t.role === 'user')?.text?.slice(0, 70) || 'Empty session' }); } catch {}
+    try { const session = await readJson(join(dataDir(), 'sessions', file)); sessions.push({ id: session.id, updatedAt: session.updatedAt, cwd: session.cwd, chatOnly: session.chatOnly === true, profile: session.profile, protocol: session.protocol, model: session.model, title: session.title || session.history.find(t => t.role === 'user')?.text?.slice(0, 70) || 'Empty session' }); } catch {}
   }
   return sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }

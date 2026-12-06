@@ -230,6 +230,17 @@ try {
   await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".failed-message-delete") && !document.querySelector(".error-banner")'));
   assert.equal(backend.session.history.at(-1).text, 'Continued from saved context.');
   assert.equal(backend.session.id, id);
+  rejectMessage = false;
+  await slash('/mcp');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".modal")?.getAttribute("aria-label") === "MCP settings"'));
+  await window.webContents.executeJavaScript('document.querySelector(".modal header button").click()');
+  await invoke('useChatWorkspace');
+  await waitFor(() => backend.project === null && !backend.session);
+  await window.webContents.executeJavaScript('const node = document.querySelector(".composer textarea"); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(node, "Hello without a project"); node.dispatchEvent(new Event("input", { bubbles: true }));');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".send-button").disabled'));
+  await window.webContents.executeJavaScript('document.querySelector(".send-button").click()');
+  await waitFor(() => backend.status === 'complete' && backend.session.chatOnly);
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".conversation-row").length === 1'));
   assert.deepEqual(errors, []);
   console.log('Desktop UI smoke passed: secure renderer, project, Plan/Edit, daemon reconnect, batched tools, approval, questions, file diff, full response, scroll, model attribution, dropdowns, reasoning, compact layout, settings, deletion, skill search/preview/activation/deactivation, retry configuration, status, resume, /retry and /continue.');
   await backend.close(); await daemon.manageDaemon('stop');

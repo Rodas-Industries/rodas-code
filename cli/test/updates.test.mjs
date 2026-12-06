@@ -255,6 +255,14 @@ test('startup failures continue the CLI and manual controls persist', async t =>
   assert.equal(JSON.parse(await readFile(join(directory, 'updates.json'))).enabled, true);
   await assert.rejects(manageUpdates('invalid', output, { home: directory }), /Use update/);
 });
+test('numeric revisions sort after their base release without changing named prerelease ordering', () => {
+  assert.equal(newerVersion('0.9.7-1', '0.9.7'), true);
+  assert.equal(newerVersion('0.9.7', '0.9.7-1'), false);
+  assert.equal(newerVersion('0.9.7-10', '0.9.7-2'), true);
+  assert.equal(newerVersion('0.9.8', '0.9.7-10'), true);
+  assert.equal(newerVersion('0.9.7-beta.1', '0.9.7'), false);
+});
+
 test('manual check never installs even when an update exists', async t => {
   await manageUpdates('check', ui(), { home: await home(t), fetcher: async () => response(metadata()), installer: () => assert.fail('Check only') });
 });
