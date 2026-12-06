@@ -1,12 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, access } from 'node:fs/promises';
+import { readFile, access, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { spawnSync } from 'node:child_process';
 const root = new URL('../../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
 const json = async path => JSON.parse(await read(path));
+
+test('Desktop tests load runtime modules from the staged engine, without CLI dependencies', async () => {
+  const directory = new URL('desktop/test/', root);
+  for (const filename of await readdir(directory)) {
+    if (!filename.endsWith('.mjs')) continue;
+    const source = await readFile(new URL(filename, directory), 'utf8');
+    assert.doesNotMatch(source, /(?:from\s*|import\s*\()\s*['"][^'"]*cli\/src\//, filename + ' must use electron/engine.mjs for shared runtime imports');
+  }
+});
 
 test('CLI remains a standalone publishable package with all executable aliases', async () => {
   const cli = await json('cli/package.json'), workspace = await json('package.json');

@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DesktopBackend, publicSession } from '../electron/backend.mjs';
 import { KeyVault } from '../electron/vault.mjs';
-import { config, sessions, daemon, locks } from '../electron/engine.mjs';
+import { config, sessions, daemon, locks, mcp } from '../electron/engine.mjs';
 import { server, answer, event } from '../../cli/test/helpers.mjs';
-import { toolName } from '../../cli/src/mcp.mjs';
+const { toolName } = mcp;
 
 for (const chatOnly of [true, false]) test('desktop calls configured HTTP MCP tools with projectless chat ' + chatOnly, async t => {
   let calls = 0, requests = 0;
