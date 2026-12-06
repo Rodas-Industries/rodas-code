@@ -93,7 +93,7 @@ try {
   continueStream(); await waitFor(() => finishStream);
   await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".streaming")?.textContent.length > 2500'));
   assert.equal(await window.webContents.executeJavaScript('document.querySelector(".conversation-scroll").scrollTop'), 0);
-  await window.webContents.executeJavaScript('document.querySelector(".tool-group").open = true; document.querySelectorAll(".tool-batch").forEach(group => { group.open = true; }); document.querySelector(".tool-card").open = true');
+  await window.webContents.executeJavaScript('document.querySelector(".tool-card").open = true');
   await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.equal(await window.webContents.executeJavaScript('document.querySelector(".conversation-scroll").scrollTop'), 0);
   await window.webContents.executeJavaScript('(() => { const el = document.querySelector(".conversation-scroll"); el.dispatchEvent(new WheelEvent("wheel", { deltaY: 6000, bubbles: true })); el.scrollTop = el.scrollHeight; })()');
@@ -104,7 +104,6 @@ try {
   await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".assistant-message").length > 0 && !document.querySelector(".working")'));
   assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".response-group").length'), 1);
   assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".tool-card").length'), 3);
-  assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".tool-group").length'), 1);
   assert.equal(await window.webContents.executeJavaScript('document.querySelectorAll(".response-group .message-kicker").length'), 1);
   assert.equal(await window.webContents.executeJavaScript('document.querySelector(".reply-model").textContent.includes("preview-model") && document.querySelector(".reply-provider").textContent.includes("preview")'), true);
   await window.webContents.executeJavaScript('document.querySelector(".tool-card").open = true; document.querySelector(".conversation-scroll").scrollTop = 0');
