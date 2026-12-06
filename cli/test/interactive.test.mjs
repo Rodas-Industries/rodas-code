@@ -38,6 +38,43 @@ function script(prompts, choices = [], answers = []) {
     async select(title, items, options) { selections.push({ title, items, options }); assert.ok(choices.length, 'Unexpected menu: ' + title); const value = choices.shift(); assert.ok(value === null || items.some(item => item.value === value), 'Invalid selection: ' + value); return value; },
   };
 }
+
+test('per-model protocol command changes native requests and retains the conversation', async t => {
+  const { cwd, config } = await environment(t), requests = [];
+  config.profiles.alpha.baseUrl = await server(t, (req, res, body) => {
+    requests.push({ url: req.url, body });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(answer(req.url.endsWith('/messages') ? 'messages' : 'responses')));
+  });
+  await saveConfig(config);
+  const ui = script(['First question', '/protocol messages', 'Second question', '/protocol status', '/model alpha/other', 'Third question', '/model alpha/shared', '/protocol default', '/exit']);
+  const result = await main(['--cwd', cwd], { ui });
+  assert.deepEqual(requests.map(item => item.url), ['/v1/responses', '/v1/messages', '/v1/responses']);
+  assert.ok(JSON.stringify(requests[1].body.messages).includes('First question'));
+  assert.ok(JSON.stringify(requests[2].body.input).includes('Second question'));
+  const saved = await loadSession(result.sessionId, { ...config.profiles.alpha, name: 'alpha' }, cwd);
+  assert.equal(saved.history.filter(turn => turn.role === 'user').length, 3);
+  assert.equal(saved.protocol, 'responses');
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join(String.fromCharCode(10)));
+  assert.equal(Object.hasOwn((await loadConfig()).profiles.alpha.modelProtocols, 'shared'), false);
+});
+
+test('retry preferences validate, persist per provider, and apply to the next task', async t => {
+  const { cwd, config } = await environment(t); let requests = 0;
+  config.profiles.alpha.baseUrl = await server(t, (_req, res) => {
+    requests++;
+    if (requests < 4) { res.writeHead(503, { 'retry-after': '0' }); res.end('busy'); }
+    else { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Recovered' }))); }
+  }); await saveConfig(config);
+  const ui = script(['/config set maxRetries 3', '/config set maxRetries -1', '/config set maxRetries 21', '/config set maxRetries 2.5', '/config', 'Do the task', '/exit']);
+  await main(['--cwd', cwd], { ui });
+  assert.equal(requests, 4); assert.equal((await loadConfig()).profiles.alpha.maxRetries, 3);
+  assert.ok(ui.logs.some(line => /maxRetries: 3/.test(line)));
+  assert.equal(ui.logs.filter(line => /ERROR.*maxRetries/.test(line)).length, 3);
+  assert.ok(ui.logs.some(line => /Retry 3\/3/.test(line)));
+  await main(['--cwd', cwd], { ui: script(['/config set maxRetries default', '/exit']) });
+  assert.equal((await loadConfig()).profiles.alpha.maxRetries, undefined);
+});
 test('router HUD follows provider and key selection and exposes account details through status', async t => {
   const { cwd, config } = await environment(t);
   const requests = [];
@@ -433,6 +470,51 @@ test('interactive final answers and resume preserve the complete provider text i
   assert.deepEqual(clean(ui.screen.text).split('\n').filter(line => line.includes('Worked for')), footer);
   assert.equal(input.listenerCount('data'), 0); assert.equal(output.listenerCount('resize'), 0);
 });
+test('rodas resume opens the same workspace picker and restores the selected provider and history without inference', async t => {
+  const { cwd, config } = await environment(t);
+  const saved = newSession({ ...config.profiles.beta, name: 'beta' }, cwd);
+  saved.permission = 'full-access'; saved.taskMode = 'plan';
+  saved.history = [{ role: 'user', text: 'Saved question' }, { role: 'assistant', text: 'Saved answer' }];
+  await saveSession(saved);
+  const elsewhere = newSession({ ...config.profiles.alpha, name: 'alpha' }, await workspace(t)); await saveSession(elsewhere);
+  const ui = script(['/exit'], [saved.id]), restored = [];
+  ui.restoreConversation = session => restored.push(structuredClone(session));
+  const prompt = ui.prompt; ui.prompt = async () => { assert.equal(restored.length, 1); return prompt(); };
+  const result = await main(['resume', '--cwd', cwd], { ui });
+  assert.equal(ui.selections[0].title, 'Resume a conversation');
+  assert.deepEqual(ui.selections[0].items.map(item => item.value), [saved.id]);
+  assert.deepEqual(restored[0].history, saved.history); assert.equal(restored[0].profile, 'beta');
+  assert.equal(restored[0].permission, 'full-access'); assert.equal(restored[0].taskMode, 'plan');
+  assert.equal(result.sessionId, saved.id); assert.equal((await listSessions()).length, 2);
+  assert.ok(!ui.logs.some(line => line.startsWith('ERROR')), ui.logs.join('\n'));
+});
+
+test('rodas resume accepts an ID prefix or latest without opening a picker or adding a message', async t => {
+  const { cwd, config } = await environment(t);
+  const saved = newSession({ ...config.profiles.beta, name: 'beta' }, cwd);
+  saved.history = [{ role: 'user', text: 'Keep this message' }]; await saveSession(saved);
+  for (const target of [saved.id.slice(0, 8), 'latest']) {
+    const ui = script(['/exit']);
+    const result = await main(['resume', target, '--cwd', cwd], { ui });
+    assert.equal(result.sessionId, saved.id); assert.equal(ui.selections.length, 0);
+    const stored = await loadSession(saved.id, { ...config.profiles.beta, name: 'beta' }, cwd);
+    assert.deepEqual(stored.history, saved.history);
+  }
+});
+
+test('rodas resume exits cleanly for an empty workspace or cancelled picker and rejects invalid arguments', async t => {
+  const { cwd, config } = await environment(t), empty = script([]);
+  assert.equal(await main(['resume', '--cwd', cwd], { ui: empty }), undefined);
+  assert.ok(empty.logs.includes('No saved sessions in this workspace.')); assert.equal((await listSessions()).length, 0);
+  const saved = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd); await saveSession(saved);
+  const cancelled = script([], [null]);
+  assert.equal(await main(['resume', '--cwd', cwd], { ui: cancelled }), undefined);
+  assert.equal((await listSessions()).length, 1);
+  for (const args of [['resume', 'missing'], ['resume', saved.id, 'extra'], ['resume', '--resume', saved.id]]) {
+    await assert.rejects(main([...args, '--cwd', cwd], { ui: script([]) }), /missing or ambiguous|Use rodas resume/);
+  }
+});
+
 test('launch and picker resume redraw the selected conversation before accepting input', async t => {
   const { cwd, config } = await environment(t);
   const first = newSession({ ...config.profiles.alpha, name: 'alpha' }, cwd);

@@ -1,7 +1,7 @@
 import { resolve, extname } from 'node:path';
 import { manageUpdates, startupUpdates } from './updates.mjs';
 import { stat } from 'node:fs/promises';
-import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION, clientIdentity, DEFAULT_MAX_STEPS, validateMaxSteps, resolveMaxSteps } from './config.mjs';
+import { loadConfig, saveConfig, configPath, resolveProfile, PRESETS, validateProfile, endpoint, credentialCandidates, needsSetup, withCredentials, savedKeys, VERSION, clientIdentity, DEFAULT_MAX_STEPS, validateMaxSteps, resolveMaxSteps, modelProtocol } from './config.mjs';
 import { discoverModels, checkedFetch } from './providers.mjs';
 import { UI, clean } from './ui.mjs';
 import { RouterAccount, routerAccountHud, routerAccountDetails } from './router-account.mjs';
@@ -28,6 +28,7 @@ import { QUESTION_TOOL } from './questions.mjs';
 import { taskMode, effectivePermission, validateTaskMode } from './task-mode.mjs';
 import { reasoningCapabilities } from './reasoning-config.mjs';
 import { manageReasoning } from './reasoning-ui.mjs';
+import { manageProtocol } from './protocol-ui.mjs';
 import { DaemonTask, manageDaemon, activeTasks, findActiveTask, stopTask } from './daemon-client.mjs';
 
 const HELP = `
@@ -50,6 +51,7 @@ const HELP = `
     rodas providers remove <name>  Remove a provider and its saved keys
     rodas config set <key> <value>  Edit harness or provider settings
     rodas sessions                 List saved conversations
+    rodas resume [session-id]      Browse conversations or resume one directly
     rodas tasks                    List daemon tasks
     rodas stop <task-id>            Stop a running daemon task
     rodas daemon [status|start|stop|restart]
@@ -75,7 +77,7 @@ const HELP = `
   --permission overrides and saves the mode. File reads are sent to the API.
   full-access permits unsandboxed shell commands without approval.
 `;
-const COMMANDS = new Set(['setup', 'skills', 'hooks', 'keys', 'models', 'doctor', 'profiles', 'providers', 'config', 'sessions', 'tasks', 'stop', 'daemon', 'update', 'exec', 'help']);
+const COMMANDS = new Set(['setup', 'skills', 'hooks', 'keys', 'models', 'doctor', 'profiles', 'providers', 'config', 'sessions', 'resume', 'tasks', 'stop', 'daemon', 'update', 'exec', 'help']);
 export function parseArgs(argv) {
   if (argv[0] === 'mcp') return { command: 'mcp', flags: {}, args: argv.slice(1) };
   const flags = {}, positionals = [];
@@ -98,6 +100,11 @@ export function parseArgs(argv) {
   }
   const command = COMMANDS.has(positionals[0]) ? positionals.shift() : 'chat';
   return { flags, command, args: positionals };
+}
+async function selectConversation(sessions, ui) {
+  if (!sessions.length) { ui.info('No saved sessions in this workspace.'); return null; }
+  if (typeof ui.select !== 'function') { sessions.slice(0, 15).forEach(item => ui.info(item.id.slice(0, 8) + ' · ' + item.title)); return null; }
+  return ui.select('Resume a conversation', sessions.map(item => ({ value: item.id, label: item.title, description: item.profile + ' / ' + item.model + ' · ' + item.updatedAt.slice(0, 16) + ' · ' + item.id.slice(0, 8) })), { initial: sessions[0]?.id });
 }
 async function exportConversation(session, cwd, ui, value) {
   const unquote = text => {
@@ -143,17 +150,18 @@ async function doctor(profile, cwd, ui) {
 function editConfig(config, args, name = config.activeProfile) {
   if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown provider: ${name}`);
   const [action, key, ...rest] = args;
-  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <maxSteps|model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|routerAccount|clientIdentity|userAgent> <value>');
+  if (action !== 'set' || !key || !rest.length) throw new Error('Usage: rodas config set <maxRetries|maxSteps|model|baseUrl|protocol|apiKeyEnv|maxTokens|contextWindow|reasoning|thinkingBudget|responsesInclude|routerAccount|clientIdentity|userAgent> <value>');
   if (key === 'maxSteps') {
     const value = rest.join(' ');
     if (value === 'default') delete config.maxSteps;
     else config.maxSteps = validateMaxSteps(Number(value));
     return;
   }
-  if (!['model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
+  if (key === 'maxRetries' && rest.join(' ') === 'default') { delete config.profiles[name].maxRetries; return; }
+  if (!['maxRetries', 'model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent'].includes(key)) throw new Error(`Unsupported config key: ${key}`);
   const value = rest.join(' ');
   if (['responsesInclude', 'routerAccount'].includes(key) && !['auto', 'true', 'false'].includes(value)) throw new Error(key + ' must be auto, true, or false.');
-  const profile = { ...config.profiles[name], [key]: ['maxTokens', 'contextWindow', 'thinkingBudget'].includes(key) ? Number(value) : ['responsesInclude', 'routerAccount'].includes(key) ? value === 'auto' ? undefined : value === 'true' : value };
+  const profile = { ...config.profiles[name], [key]: ['maxRetries', 'maxTokens', 'contextWindow', 'thinkingBudget'].includes(key) ? Number(value) : ['responsesInclude', 'routerAccount'].includes(key) ? value === 'auto' ? undefined : value === 'true' : value };
   if (key === 'reasoning' && value === 'off') delete profile.reasoning;
   if (key === 'userAgent' && value === 'default') delete profile.userAgent;
   validateProfile(profile); config.profiles[name] = profile;
@@ -252,6 +260,8 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
     return;
   }
   const interactive = command !== 'exec' && !!process.stdin.isTTY;
+  if (command === 'resume' && (args.length > 1 || flags.resume !== undefined)) throw new Error('Use rodas resume [session-id], or --resume [session-id].');
+  if (command === 'resume' && (!interactive || flags.json)) throw new Error('rodas resume requires an interactive terminal. Use rodas sessions --json to list conversations or rodas exec --resume <session-id> to continue a task.');
   if (interactive && !flags.json) { ui.clearScreen?.(); ui.startScreen?.(); }
   if (interactive && !flags.json && updates && !process.env.RODAS_UPDATE_RESTARTED) {
     const update = await startupUpdates(ui);
@@ -263,6 +273,15 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
   if (!['ask', 'read-only', 'auto-edit', 'full-access'].includes(mode)) throw new Error('Permission must be ask, read-only, auto-edit, or full-access.');
   const stepLimit = () => resolveMaxSteps(config, flags['max-steps']);
   stepLimit();
+  if (command === 'resume') {
+    const sessions = (await listSessions()).filter(item => item.cwd === cwd);
+    const selected = args[0] || await selectConversation(sessions, ui);
+    if (!selected) return;
+    const matches = selected === 'latest' ? sessions.slice(0, 1) : sessions.filter(item => item.id.startsWith(selected));
+    if (matches.length !== 1) throw new Error('Session ID is missing or ambiguous for this workspace. Use rodas resume to browse.');
+    const saved = matches[0]; flags.resume = saved.id;
+    profile = resolveProfile(config, { ...flags, profile: saved.profile, model: saved.model, protocol: saved.protocol });
+  }
   if (interactive && needsSetup(profile)) {
     const name = await setup(config, ui, { flags }); profile = resolveProfile(config, { ...flags, profile: name });
   }
@@ -373,10 +392,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
   const pickSession = async value => {
     let selected = value;
     if (!selected) {
-      const sessions = await refreshSessions();
-      if (!sessions.length) { ui.info('No saved sessions in this workspace.'); return; }
-      if (typeof ui.select !== 'function') { sessions.slice(0, 15).forEach(item => ui.info(`${item.id.slice(0, 8)} · ${item.title}`)); return; }
-      selected = await ui.select('Resume a conversation', sessions.map(item => ({ value: item.id, label: item.title, description: `${item.profile} / ${item.model} · ${item.updatedAt.slice(0, 16)} · ${item.id.slice(0, 8)}` })), { initial: sessions[0]?.id });
+      selected = await selectConversation(await refreshSessions(), ui);
     }
     if (!selected) return;
     const available = await refreshSessions();
@@ -548,7 +564,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
         onDiagnostics: diagnostics => {
           emit({ type: 'api.diagnostics', ...diagnostics });
           if (diagnostics.keyFallback) { if (interactive) account.setProfile(profile, { keyName: diagnostics.keyFallback.to }); ui.stopSpinner(); ui.info(`Key ${diagnostics.keyFallback.from} returned HTTP ${diagnostics.keyFallback.status}; trying ${diagnostics.keyFallback.to}.`); }
-          if (diagnostics.retry) { ui.stopSpinner(); ui.info(`Retry ${diagnostics.retry.attempt}/2${diagnostics.retry.status ? ` after HTTP ${diagnostics.retry.status}` : ''} in ${(diagnostics.retry.delayMs / 1000).toFixed(1)}s`); }
+          if (diagnostics.retry) { ui.stopSpinner(); ui.info(`Retry ${diagnostics.retry.attempt}/${diagnostics.retry.maxRetries}${diagnostics.retry.status ? ` after HTTP ${diagnostics.retry.status}` : ''} in ${(diagnostics.retry.delayMs / 1000).toFixed(1)}s`); }
           if (diagnostics.omitted) { ui.stopSpinner(); ui.info(diagnostics.compatibility ? 'Responses compatibility: this model uses a translated route; continuing without the optional encrypted-reasoning include.' : `Router used upstream defaults for: ${diagnostics.omitted}`); }
         },
       };
@@ -591,7 +607,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
     if (flags.resume) { ui.info(`Resumed ${session.id.slice(0, 8)} · ${session.history.length} conversation items · ${mode} permissions`); ui.restoreConversation?.(session); }
   }
   await openSessionHooks(flags.resume ? 'resume' : 'startup');
-  let initial = args.join(' ');
+  let initial = command === 'resume' ? '' : args.join(' ');
   if (!process.stdin.isTTY) {
     let piped = '';
     for await (const chunk of process.stdin) { piped += chunk; if (piped.length > 1_000_000) throw new Error('stdin is larger than 1 MB.'); }
@@ -750,6 +766,11 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
         ui.info('Use /mcp to add servers or inspect available external tools. /tools off disables both built-in and MCP tools.');
       }
       else if (name === '/mcp') { await mcp.close(); try { await manageMcp(splitCommand(value), ui, { cwd }); } finally { await refreshMcpCatalog(); } }
+      else if (name === '/protocol') {
+        const next = await manageProtocol(config, profile, ui, value);
+        await chooseProfile(next, { persist: false });
+        for (const model of modelCatalog) if (model.provider === next.name && model.id === next.model) model.protocol = next.protocol;
+      }
       else if (name === '/reasoning') {
         profile = await manageReasoning(config, profile, ui, value, modelCatalog.find(model => model.provider === profile.name && model.id === profile.model));
       }
@@ -765,11 +786,12 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
           if (answer == null || !answer.trim()) continue;
           parts.push(answer.trim());
         }
-        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); ui.info(`maxSteps: ${stepLimit()} effective · ${resolveMaxSteps(config)} saved${flags['max-steps'] !== undefined ? ' · --max-steps override active' : ''}`); ui.info('Use /config set maxSteps to choose a saved limit, /config set maxSteps 200 to enter one, or /config set maxSteps default to reset. Applies across providers to subsequent tasks.'); for (const key of ['baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
+        if (!value) { ui.info(`Provider: ${profile.name} · ${configPath()}`); ui.info(`maxSteps: ${stepLimit()} effective · ${resolveMaxSteps(config)} saved${flags['max-steps'] !== undefined ? ' · --max-steps override active' : ''}`); ui.info('Use /config set maxSteps to choose a saved limit, /config set maxSteps 200 to enter one, or /config set maxSteps default to reset. Applies across providers to subsequent tasks.'); for (const key of ['maxRetries', 'baseUrl', 'model', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent']) ui.info(`${key}: ${profile[key] ?? (key === 'clientIdentity' ? 'auto (' + clientIdentity(profile) + ')' : 'default')}`); }
         else {
           editConfig(config, parts, profile.name); await saveConfig(config);
           if (parts[1] === 'maxSteps') { ui.info(`Saved harness.maxSteps: ${resolveMaxSteps(config)}. Next task: ${stepLimit()} steps${flags['max-steps'] !== undefined ? ' (--max-steps override active)' : ''}.`); continue; }
           const key = parts[1]; const next = withCredentials(config, profile.name, { ...profile, [key]: config.profiles[profile.name][key] });
+          if (['model', 'protocol'].includes(key)) next.protocol = modelProtocol(config.profiles[profile.name], next.model);
           await chooseProfile(next, { persist: false }); profile = next; ui.info(`Updated ${profile.name}.${key}`);
         }
       }

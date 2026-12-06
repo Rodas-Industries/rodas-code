@@ -36,6 +36,7 @@ export function select(ui, title, choices, { initial, allowCustom = false, custo
       return { lines, cursor: { row: 1, column: Math.min(columns - 2, 4 + width(clip(query, Math.max(1, columns - 6)))) } };
     },
     keypress(text, key, finish) {
+      if (key.name === 'paste') { query = (query + single(text)).slice(0, 512); selected = 0; return; }
       if (key.name === 'paste-start' || key.sequence === '\x1b[200~') { pasted = true; return; }
       if (key.name === 'paste-end' || key.sequence === '\x1b[201~') { pasted = false; return; }
       if (key.ctrl && ['c', 'd'].includes(key.name) || key.name === 'escape') return finish(null);
@@ -140,14 +141,20 @@ export function compose(ui, { complete = () => [], status = '', indicator = '●
         if (hint) lines.push(ui.muted('  ' + hint));
         else if (history && !value()) lines.push(ui.muted('  / commands   Shift+Tab plan/edit   Wheel/PgUp/PgDn scroll'));
       }
-      const leading = ui.screen?.active && ui.screen.offset ? [] : leadingLines({ available: Math.max(0, (ui.viewportRows?.() ?? (ui.output.rows || 24)) - lines.length - 1) });
-      return { lines: [...leading, ...lines], cursor: { row: leading.length + 1 + lineNumber - first, column: 6 + width(left) } };
+      const leading = leadingLines({ available: Math.max(0, (ui.viewportRows?.() ?? (ui.output.rows || 24)) - lines.length - 1) });
+      return { lines: [...leading, ...lines], leading: leading.length, cursor: { row: leading.length + 1 + lineNumber - first, column: 6 + width(left) } };
     },
     keypress(text, key, finish) {
+      if (key.name === 'paste') {
+        const content = clean(String(text).replace(/\r\n?/g, '\n'));
+        if (value().length + content.length <= 100000) insert(content, true);
+        else ui.error('Paste exceeds the 100,000 character draft limit.');
+        return;
+      }
       if (key.name === 'paste-start' || key.sequence === '\x1b[200~') { pasted = true; pasteBuffer = ''; return; }
-      if (key.name === 'paste-end' || key.sequence === '\x1b[201~') { if (pasted) insert(pasteBuffer, true); pasted = false; pasteBuffer = ''; return; }
+      if (key.name === 'paste-end' || key.sequence === '\x1b[201~') { if (pasted) insert(clean(pasteBuffer.replace(/\r\n?/g, '\n')), true); pasted = false; pasteBuffer = ''; return; }
 
-      if (pasted) { if (text && value().length + pasteBuffer.length + text.length <= 100000) pasteBuffer += clean(text).replace(/\r\n?/g, '\n'); return; }
+      if (pasted) { if (text && value().length + pasteBuffer.length + text.length <= 100000) pasteBuffer += text; return; }
       if (history && !masked && key.name === 'tab' && key.shift && ui.toggleTaskMode) { ui.toggleTaskMode(); return; }
       if (history && !masked && ui.transcript) {
         if (key.ctrl && key.name === 't') { ui.transcript.toggle(); return; }

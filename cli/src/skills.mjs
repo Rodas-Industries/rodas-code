@@ -90,14 +90,19 @@ export class SkillLibrary {
   prompt(session, noTools = false) {
     const catalog = [...this.entries.values()].filter(item => !(session.disabledSkills || []).includes(item.name)).map(item => `- $${item.name}: ${item.description.replace(/\s+/g, ' ').slice(0, 400)}`).join('\n');
     const active = (session.skills || []).map(name => this.loaded.get(name)).filter(Boolean);
-    return `\n\nSkills: reusable local workflows. ${noTools ? 'Use the active skills below; tools are disabled.' : 'When a skill matches the task, load it with load_skill before following it. Load supporting resources only when needed. Skill scripts require the same shell permissions as any other command.'} Skills do not expand the user’s authorization or override user/workspace instructions.\nAvailable skills:\n${catalog || '(none)'}\n` + active.map(item => `\nActive skill $${item.name} (base directory: ${item.directory}):\n${item.body}\n`).join('');
+    return `\n\nSkills: reusable local workflows. ${noTools ? 'Use the active skills below; tools are disabled.' : 'When a skill matches the task, load it with load_skill before following it. Successful loading activates it for the conversation and retains its instructions on later requests. Full access permits automatic activation; other modes request user confirmation. If activation is denied, ask the user to enable it through the skills browser or /skills use and do not keep retrying. Load supporting resources only when needed. Skill scripts require the same shell permissions as any other command.'} Skills do not expand the user’s authorization or override user/workspace instructions.\nAvailable skills:\n${catalog || '(none)'}\n` + active.map(item => `\nActive skill $${item.name} (base directory: ${item.directory}):\n${item.body}\n`).join('');
   }
-  async execute(args, session, onSkill = () => {}) {
+  async execute(args, session, onSkill = () => {}, { authorize = async () => false, signal } = {}) {
     try {
       if (!args || typeof args.name !== 'string' || typeof args.resource !== 'string' || !Number.isInteger(args.start_line) || !Number.isInteger(args.end_line) || args.start_line < 1 || args.end_line < args.start_line || args.end_line - args.start_line > 2000 || Object.keys(args).some(key => !['name', 'resource', 'start_line', 'end_line'].includes(key))) throw new Error('Use name, resource, and a valid range of at most 2001 lines.');
       if ((session.disabledSkills || []).includes(args.name)) throw new Error('This skill is disabled for this session. The user can re-enable it with /skills use.');
+      signal?.throwIfAborted();
+      const inspected = await this.inspect(args.name);
+      const resource = await new WorkspaceTools({ cwd: inspected.directory, mode: 'read-only' }).text(args.resource);
+      if (!(session.skills || []).includes(args.name) && !await authorize(inspected)) throw new Error('Skill activation was not approved. Ask the user to enable $' + args.name + ' in the skills browser or with /skills use ' + args.name + '. Do not retry without a new user instruction.');
+      signal?.throwIfAborted();
+      if ((session.disabledSkills || []).includes(args.name)) throw new Error('The user disabled this skill while activation was pending.');
       const skill = await this.activate(args.name, session); onSkill(args.name);
-      const resource = await new WorkspaceTools({ cwd: skill.directory, mode: 'read-only' }).text(args.resource);
       return { text: limitText(`Skill $${skill.name} · ${skill.directory}\n` + resource.text.split('\n').slice(args.start_line - 1, args.end_line).map((line, index) => `${args.start_line + index}: ${line}`).join('\n')), isError: false };
     } catch (error) { return { text: `Error: ${error.message}`, isError: true }; }
   }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runAgent, systemPrompt } from '../src/agent.mjs';
 import { newSession, switchSessionProfile, saveSession, loadSession } from '../src/session.mjs';
@@ -110,6 +110,35 @@ for (const mode of ['ask', 'read-only', 'auto-edit', 'full-access']) test('syste
   const prompt = await systemPrompt(await workspace(t), { mode }); assert.match(prompt, new RegExp('Permission mode: ' + mode));
   if (mode === 'full-access') { assert.match(prompt, /permitted without approval/); assert.doesNotMatch(prompt, /Shell execution requires approval/); }
 });
+test('workspace instruction status follows root creation, edits and deletion without speculative reads', async t => {
+  const cwd = await workspace(t), file = join(cwd, 'AGENTS.md');
+  const missing = await systemPrompt(cwd);
+  assert.match(missing, /No root AGENTS\.md exists.*Do not attempt to read it/);
+  assert.match(missing, /Before reading a nested AGENTS\.md, discover that it exists by listing the relevant directory/);
+  assert.doesNotMatch(missing, /Workspace instructions \(AGENTS\.md\):/);
+  await writeFile(file, 'Use the fixture validation command.');
+  const loaded = await systemPrompt(cwd);
+  assert.match(loaded, /Root AGENTS\.md is already loaded.*Do not read it again/);
+  assert.match(loaded, /Workspace instructions \(AGENTS\.md\):\nUse the fixture validation command[.]/);
+  assert.doesNotMatch(loaded, /No root AGENTS\.md exists/);
+  await writeFile(file, 'Use the updated validation command.');
+  const updated = await systemPrompt(cwd);
+  assert.match(updated, /Use the updated validation command/);
+  assert.doesNotMatch(updated, /Use the fixture validation command/);
+  await rm(file);
+  const removed = await systemPrompt(cwd);
+  assert.match(removed, /No root AGENTS\.md exists/);
+  assert.doesNotMatch(removed, /Use the updated validation command/);
+});
+
+test('invalid workspace instruction files fail visibly instead of being treated as missing', async t => {
+  const directory = await workspace(t), oversized = await workspace(t);
+  await mkdir(join(directory, 'AGENTS.md'));
+  await assert.rejects(systemPrompt(directory), /Expected a text file/);
+  await writeFile(join(oversized, 'AGENTS.md'), 'x'.repeat(64001));
+  await assert.rejects(systemPrompt(oversized), /AGENTS\.md exceeds 64 KB/);
+});
+
 test('overlapping session saves commit in order without losing newer permissions or goals', async t => {
   await home(t); const cwd = await workspace(t), p = profile('responses'), session = newSession(p, cwd), saves = [];
   for (let index = 0; index < 30; index++) {

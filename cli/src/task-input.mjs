@@ -24,7 +24,9 @@ export class TaskInput {
   leadingLines({ available }) {
     if (!available) return [];
     const columns = Math.max(12, (this.ui.output.columns || 80) - 1);
-    const lines = this.cards.slice(-3).flatMap(card => [this.ui.c('1;36', '  ◇ ' + clip(card.title, columns - 5)), ...card.lines.map(line => this.paintLine(line))]);
+    const cardLines = this.cards.slice(-3).flatMap(card => [this.ui.c('1;36', '  ◇ ' + clip(card.title, columns - 5)), ...card.lines.map(line => this.paintLine(line))]);
+    const cardLimit = Math.min(6, Math.max(0, available - 6));
+    const lines = cardLimit ? cardLines.slice(-cardLimit) : [];
     const responseLines = wrapText(this.response, columns - 4, 4);
     lines.push(this.ui.c('36', '  ' + this.indicator()) + ' ' + this.ui.muted(clip(this.responseLabel() + ' · ' + (this.label || 'Writing response'), columns - 4)));
     if (this.reasoning && !this.response && this.label === 'Thinking' && this.ui.showThinking !== false) {
@@ -77,8 +79,12 @@ export class TaskInput {
   thinkingText(text) { if (!this.response) { this.reasoning = (this.reasoning + clean(text)).slice(-12000); this.activity('Thinking'); } this.ui.transcript?.appendThinking(text); this.controls?.schedule(); }
   finishResponse() {
     if (!this.response) return;
-    const lines = wrapText(this.response, Math.max(8, (this.ui.output.columns || 80) - 6), 3);
-    this.card('Response', [...lines.slice(0, 2), ...(lines.length > 2 ? ['… Ctrl+T to expand response'] : [])]); this.response = '';
+    const answer = this.response; this.response = '';
+    this.writeResponse(answer); this.controls?.schedule();
+  }
+  writeResponse(answer) {
+    if (!answer) return;
+    this.ui.writeOutput(this.ui.muted('    ' + this.responseLabel()) + '\n\n' + (this.ui.format ? this.ui.format(answer) : answer) + (answer.endsWith('\n') ? '' : '\n'));
   }
   flushSummary() {
     this.reasoning = '';
@@ -88,7 +94,7 @@ export class TaskInput {
     for (const card of latest) this.ui.writeOutput('  ' + this.ui.c('1;36', '◇ ' + card.title) + '\n' + card.lines.slice(0, 8).map(line => this.paintLine(line)).join('\n') + (card.lines.length ? '\n' : ''));
     if (latest.length) this.ui.writeOutput(this.ui.muted('  Ctrl+T to view the full transcript') + '\n');
     this.cards = [];
-    if (answer) this.ui.writeOutput(this.ui.muted('    ' + this.responseLabel()) + '\n\n' + (this.ui.format ? this.ui.format(answer) : answer) + (answer.endsWith('\n') ? '' : '\n'));
+    this.writeResponse(answer);
   }
   activity(label) { if (label !== this.label) { this.label = label; this.controls?.schedule(); } }
   write(text) {

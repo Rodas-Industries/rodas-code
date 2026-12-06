@@ -22,7 +22,7 @@ for (const protocol of ['messages', 'responses', 'chat-completions']) {
       const request = buildRequest({ protocol, model: 'alias' }, history, TOOL_DEFINITIONS, 'Instructions').body;
       if (protocol === 'messages') { assert.equal(request.messages[2].content[0].tool_use_id, 'tool_1'); assert.equal(request.tools[0].input_schema.type, 'object'); }
       if (protocol === 'responses') { assert.equal(request.input[2].call_id, 'tool_1'); assert.equal(request.store, false); assert.equal(request.tools[0].type, 'function'); }
-      if (protocol === 'chat-completions') { assert.equal(request.messages[3].tool_call_id, 'tool_1'); assert.equal(request.tools[0].function.name, 'list_files'); }
+      if (protocol === 'chat-completions') { assert.equal(request.messages[3].tool_call_id, 'tool_1'); assert.ok(request.tools.some(tool => tool.function.name === 'list_files')); assert.ok(request.tools.some(tool => tool.function.name === 'web_search')); }
     });
   }
   test(`${protocol}: truncated stream is rejected`, async () => {
@@ -104,6 +104,39 @@ test('retryable HTTP failure retries before streaming; auth failure does not ret
   const result = await fetchWithRetry('http://test', {}, async () => ++attempts < 3 ? new Response('busy', { status: 429, headers: { 'retry-after': '0' } }) : Response.json({ ok: true }), retry => retries.push(retry));
   assert.equal((await result.json()).ok, true); assert.equal(attempts, 3); assert.equal(retries.length, 2);
   attempts = 0; await assert.rejects(fetchWithRetry('http://test', {}, async () => { attempts++; return new Response('denied', { status: 401 }); }), /401/); assert.equal(attempts, 1);
+});
+
+test('default retry budget survives five temporary failures and reports the total', async () => {
+  let attempts = 0; const retries = [];
+  const result = await fetchWithRetry('http://test', {}, async () => ++attempts <= 5 ? new Response('overloaded', { status: 529, headers: { 'retry-after': '0' } }) : Response.json({ ok: true }), retry => retries.push(retry));
+  assert.equal((await result.json()).ok, true); assert.equal(attempts, 6);
+  assert.deepEqual(retries.map(item => [item.attempt, item.maxRetries]), [[1, 5], [2, 5], [3, 5], [4, 5], [5, 5]]);
+});
+
+for (const maxRetries of [0, 1, 7, 20]) {
+  test('configurable retry budget is bounded at ' + maxRetries, async () => {
+    let attempts = 0;
+    await assert.rejects(fetchWithRetry('http://test', {}, async () => { attempts++; return new Response('busy', { status: 503, headers: { 'retry-after': '0' } }); }, undefined, [], maxRetries), /HTTP 503/);
+    assert.equal(attempts, maxRetries + 1);
+  });
+}
+
+test('profile retry configuration reaches the native request and permanent failures do not repeat', async () => {
+  for (const status of [400, 401, 403, 404, 422]) {
+    let attempts = 0;
+    await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', maxRetries: 10 }, history: [], system: '', fetcher: async () => { attempts++; return new Response('permanent', { status }); } }), new RegExp('HTTP ' + status));
+    assert.equal(attempts, 1);
+  }
+  let attempts = 0;
+  await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', maxRetries: 1 }, history: [], system: '', fetcher: async () => { attempts++; return new Response('busy', { status: 429, headers: { 'retry-after': '0' } }); } }), /HTTP 429/);
+  assert.equal(attempts, 2);
+});
+
+test('retry waits obey cancellation and invalid budgets never issue a request', async () => {
+  const controller = new AbortController(); let attempts = 0;
+  await assert.rejects(fetchWithRetry('http://test', { signal: controller.signal }, async () => { attempts++; return new Response('busy', { status: 503 }); }, () => controller.abort(new Error('Stopped'))), /Stopped|abort/i);
+  assert.equal(attempts, 1);
+  for (const value of [-1, 21, 1.5, '5', NaN]) await assert.rejects(fetchWithRetry('http://test', {}, async () => assert.fail('Invalid configuration reached network'), undefined, [], value), /maxRetries/);
 });
 test('model catalog discovery uses configured base path and key header', async t => {
   const baseUrl = await server(t, (req, res) => { assert.equal(req.url, '/gateway/v2/models'); assert.equal(req.headers['anthropic-version'], '2023-06-01'); res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ data: [{ id: 'z' }, { id: 'a', display_name: 'A' }] })); });

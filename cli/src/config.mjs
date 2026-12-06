@@ -4,14 +4,33 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
 
-export const VERSION = '0.9.6';
+export const VERSION = '0.9.7';
 export const DEFAULT_MAX_STEPS = 30;
+export const DEFAULT_MAX_RETRIES = 5;
+export function validateMaxRetries(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 20) throw new Error('maxRetries must be an integer from 0 to 20.');
+  return value;
+}
 export function validateMaxSteps(value, label = 'maxSteps') {
   if (!Number.isInteger(value) || value < 1 || value > 1000) throw new Error(`${label} must be an integer from 1 to 1000.`);
   return value;
 }
 export const resolveMaxSteps = (config, override) => validateMaxSteps(override === undefined ? config.maxSteps ?? DEFAULT_MAX_STEPS : Number(override), override === undefined ? 'maxSteps' : '--max-steps');
 export const PROTOCOLS = ['responses', 'messages', 'chat-completions', 'gemini-interactions', 'gemini'];
+export function modelProtocol(profile, model = profile.model) {
+  return Object.hasOwn(profile.modelProtocols || {}, model) ? profile.modelProtocols[model] : profile.protocol;
+}
+export function setModelProtocol(profile, model, protocol) {
+  if (typeof model !== 'string' || !model.trim() || model.length > 512) throw new Error('Select a valid model first.');
+  if (protocol !== 'default' && !PROTOCOLS.includes(protocol)) throw new Error('Protocol must be default, ' + PROTOCOLS.join(', ') + '.');
+  const modelProtocols = Object.assign(Object.create(null), profile.modelProtocols || {});
+  if (protocol === 'default') delete modelProtocols[model];
+  else modelProtocols[model] = protocol;
+  const next = { ...profile, modelProtocols };
+  validateProfile(next);
+  validateProfile({ ...next, model, protocol: modelProtocol(next, model) });
+  return next;
+}
 export const PRESETS = {
   rodas: { label: 'Rodas Router', baseUrl: 'https://rodasrouter.xyz/v1', protocol: 'responses', apiKeyEnv: 'ROUTER_API_KEY' },
   openai: { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', protocol: 'responses', apiKeyEnv: 'OPENAI_API_KEY' },
@@ -120,6 +139,8 @@ export function withRuntimeCredentials(profile, candidates) {
   return { ...profile, ignoreGlobalKey: true, apiKeyEnv: undefined, keyOverride: undefined, activeKey: candidates[0].name, [PROFILE_KEYS]: candidates.map(item => ({ name: item.name, value: item.key })) };
 }
 export function validateProfile(profile) {
+  if (profile.modelProtocols !== undefined && (!profile.modelProtocols || typeof profile.modelProtocols !== 'object' || Array.isArray(profile.modelProtocols) || Object.entries(profile.modelProtocols).some(([model, protocol]) => !model.trim() || model.length > 512 || !PROTOCOLS.includes(protocol)))) throw new Error('modelProtocols must map model IDs to supported API protocols.');
+  if (profile.maxRetries !== undefined) validateMaxRetries(profile.maxRetries);
   if (profile.routerAccount !== undefined && typeof profile.routerAccount !== 'boolean') throw new Error('routerAccount must be true, false, or auto.');
   validateReasoningConfig(profile);
   if (profile.clientIdentity !== undefined && !['auto', 'rodas', 'codex', 'claude-code'].includes(profile.clientIdentity)) throw new Error('clientIdentity must be auto, rodas, codex, or claude-code.');
@@ -158,6 +179,7 @@ export function resolveProfile(config, flags = {}) {
   if (process.env.RODAS_BASE_URL && !flags['base-url']) profile.baseUrl = process.env.RODAS_BASE_URL;
   if (process.env.RODAS_MODEL && !flags.model) profile.model = process.env.RODAS_MODEL;
   if (modelProvider) profile.model = requestedModel.slice(slash + 1);
+  if (!flags.protocol) profile.protocol = modelProtocol(profile);
   validateProfile(profile);
   if (flags.key) profile.keyOverride = flags.key;
   return withCredentials(config, name, { ...profile, ignoreGlobalKey: false });

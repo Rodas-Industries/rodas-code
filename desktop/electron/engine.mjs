@@ -9,3 +9,4 @@ export const models = await get('models');
 export const locks = await get('session-lock');
 export const accounts = await get('router-account');
 export const reasoning = await get('reasoning-config');
+export const skills = await get('skills');

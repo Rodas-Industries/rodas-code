@@ -23,6 +23,7 @@ const server = createServer(async (req, res) => {
   const payload = JSON.parse(raw);
   assert.equal(payload.reasoning.effort, 'high');
   assert.equal(payload.parallel_tool_calls, true);
+  assert.ok(payload.tools.some(tool => tool.name === 'web_search'));
   assert.match(payload.instructions, /Batching is an optimization, not a quota/);
   requests++;
   const tool = requests === 1 ? { name: 'ask_user', arguments: { question: 'Continue the packaged task?', options: ['Continue'] } } : requests === 2 ? { name: 'write_file', arguments: { path: 'packaged.txt', content: 'The packaged daemon works.\n' } } : null;
@@ -70,6 +71,8 @@ async function disconnect() {
 }
 try {
   await connect();
+  const library = await invoke('skills'); assert.ok(library.entries.length >= 50);
+  for (const name of ['html', 'css', 'javascript']) assert.ok(library.entries.some(skill => skill.name === name));
   const settings = await invoke('setReasoning', { effort: 'high' }); assert.equal(settings.reasoning.effort, 'high');
   await invoke('send', { text: 'Check the packaged daemon, ask me, then write packaged.txt.' });
   await waitFor(async () => (await invoke('bootstrap')).requests.length === 1);

@@ -106,6 +106,31 @@ test('scrollback remains readable during active work without cancelling or losin
   task.close();
 });
 
+test('one wheel step moves exactly three rows without dropping the live response preview', async t => {
+  const { ui, input } = terminal(t), controller = new AbortController();
+  const task = ui.startTaskInput({ controller, onSubmit() {} });
+  task.card('Read file', ['First tool line', 'Second tool line']);
+  task.modelText('Live response '.repeat(100)); input.write('draft');
+  await paint(); ui.screen.draw();
+  const footerRows = ui.screen.prompt.lines.length;
+  const body = () => visible(ui).slice(3, -footerRows);
+  const before = body();
+  assert.ok(before.some(line => line.includes('Live response')));
+  input.write(wheel('up')); await paint(); ui.screen.draw();
+  assert.equal(ui.screen.offset, 3);
+  assert.deepEqual(body().slice(3), before.slice(0, -3));
+  const scrolled = body();
+  task.modelText(' More streamed text'); await paint(); ui.screen.draw();
+  assert.deepEqual(body(), scrolled);
+  input.write(wheel('down')); await paint(); ui.screen.draw();
+  assert.equal(ui.screen.offset, 0); assert.deepEqual(body(), before);
+  input.write(wheel('up') + wheel('up') + wheel('up')); await paint(); ui.screen.draw();
+  assert.equal(ui.screen.offset, 9);
+  assert.deepEqual(body().slice(9), before.slice(0, -9));
+  assert.equal(controller.signal.aborted, false); assert.equal(task.controls.value(), 'draft');
+  task.close();
+});
+
 test('expanded transcript consumes wheel events without changing main history or cancelling work', async t => {
   const { ui, input } = terminal(t), controller = new AbortController();
   const session = { id: 'wheel-transcript', history: [{ role: 'assistant', text: Array.from({ length: 100 }, (_, index) => 'Transcript line ' + index).join('\n') }] };

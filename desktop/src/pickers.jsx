@@ -95,3 +95,27 @@ export function ReasoningPicker({ state, call, close, anchor }) {
     <footer><span>{reasoning?.known && !reasoning.levels.length ? 'No reasoning controls reported for this model' : reasoning?.known ? 'Saved for this model and provider' : 'Provider support may vary'}</span></footer>
   </Dropdown>;
 }
+
+export function ProtocolPicker({ state, call, close, anchor }) {
+  const [saving, setSaving] = useState(false);
+  const provider = state.session?.profile || state.activeProfile;
+  const saved = state.providers.find(item => item.name === provider);
+  const model = state.session?.model || saved?.model;
+  const selected = saved?.modelProtocols?.[model] || 'default';
+  return <Dropdown anchor={anchor} close={close} className="reasoning-dropdown">
+    <div className="dropdown-heading"><span>API protocol</span><ChevronDown size={13}/></div>
+    <div className="reasoning-options" role="listbox" aria-label="API protocol" onKeyDown={event => {
+      const options = [...event.currentTarget.querySelectorAll('button')];
+      const index = options.indexOf(document.activeElement);
+      if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        options[event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus();
+      }
+    }}>{['default', ...state.protocols].map(protocol => <button key={protocol} role="option" aria-selected={selected === protocol} disabled={saving || !model} onClick={async () => {
+      setSaving(true);
+      if (await call('setProtocol', { protocol })) { close(); anchor.current?.focus(); }
+      else setSaving(false);
+    }}><span><strong>{protocol === 'default' ? 'Provider default' : protocol}</strong><small>{protocol === 'default' ? saved?.protocol : 'Use this API for ' + model}</small></span>{selected === protocol && <Check size={15}/>}</button>)}</div>
+    <footer><span>Saved for {provider} / {model || 'select a model'}</span></footer>
+  </Dropdown>;
+}

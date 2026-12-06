@@ -45,6 +45,10 @@ async function runTask(task, options) {
       callbacksForTask.onText = text => { task.liveThinking = ''; task.liveText = (task.liveText || '') + text; publish(task, 'onText', [text]); };
       callbacksForTask.onThinking = text => { if (!task.liveText) task.liveThinking = ((task.liveThinking || '') + text).slice(-12000); publish(task, 'onThinking', [text]); };
       callbacksForTask.onActivity = label => { task.liveActivity = label; publish(task, 'onActivity', [label]); };
+      callbacksForTask.onDiagnostics = diagnostics => {
+        if (diagnostics.retry) { const retry = diagnostics.retry; task.liveActivity = 'Retry ' + retry.attempt + '/' + retry.maxRetries + (retry.status ? ' after HTTP ' + retry.status : '') + ' in ' + (retry.delayMs / 1000).toFixed(1) + 's'; }
+        publish(task, 'onDiagnostics', [diagnostics]);
+      };
       callbacksForTask.onStep = step => { task.liveText = ''; task.liveThinking = ''; task.liveActivity = 'Waiting for provider'; publish(task, 'onStep', [step]); };
       answer = await runAgent({ ...options, prompt, ...callbacksForTask, session: task.session, cwd: task.cwd, mcp, persist, getMode: () => task.session.permission || options.mode || 'ask', signal: task.controller.signal,
         onSubagentHub: hub => { task.hub = hub; },

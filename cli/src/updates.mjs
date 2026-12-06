@@ -8,6 +8,7 @@ import { atomicJson, dataDir, readJson, VERSION } from './config.mjs';
 
 export const RELEASE_REPOSITORY = 'Rodas-Industries/rodas-code';
 export const RELEASES_URL = 'https://api.github.com/repos/' + RELEASE_REPOSITORY + '/releases';
+export const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const LIMIT = 30 * 1024 * 1024;
 const statePath = home => join(home, 'updates.json');
 export function stableVersion(value) {
@@ -174,9 +175,9 @@ export async function manageUpdates(action = 'install', ui, options = {}) {
   if (action === 'on' || action === 'off') {
     state.enabled = action === 'on'; delete state.checkedAt;
     await atomicJson(statePath(home), state);
-    ui.info('Automatic GitHub updates ' + (state.enabled ? 'enabled. Updates install at startup.' : 'disabled. Daily checks and update notices remain enabled.')); return;
+    ui.info('Automatic GitHub updates ' + (state.enabled ? 'enabled. Updates install at startup.' : 'disabled. Startup checks with a one-hour cache and update notices remain enabled.')); return;
   }
-  if (action === 'status') { ui.info('Automatic GitHub updates: ' + (state.enabled === true ? 'enabled' : state.enabled === false ? 'disabled' : 'not configured') + '. Update channel: ' + channel + '. Daily checks and update notices are enabled.'); return; }
+  if (action === 'status') { ui.info('Automatic GitHub updates: ' + (state.enabled === true ? 'enabled' : state.enabled === false ? 'disabled' : 'not configured') + '. Update channel: ' + channel + '. Startup checks with a one-hour cache and update notices are enabled.'); return; }
   const release = await latestRelease(options);
   if (!release) { ui.info('No newer published release is available on the ' + channel + ' update channel. Current version: ' + current); return; }
   ui.info('Rodas ' + release.version + ' is available on GitHub.');
@@ -193,13 +194,13 @@ export async function startupUpdates(ui, options = {}) {
     const state = await readJson(statePath(home), {});
     if (typeof state.enabled !== 'boolean') {
       const answer = await ui.select('Enable automatic updates from ' + RELEASE_REPOSITORY + ' on GitHub?', [
-        { value: 'yes', label: 'Enable automatic updates', description: 'Check daily at startup and install verified ' + channel + '-channel packages globally with npm' },
-        { value: 'no', label: 'Keep updates manual', description: 'Check daily and notify you; install only when you run rodas update' },
+        { value: 'yes', label: 'Enable automatic updates', description: 'Check at startup with a one-hour cache and install verified ' + channel + '-channel packages globally with npm' },
+        { value: 'no', label: 'Keep updates manual', description: 'Check at startup with a one-hour cache and notify you; install only when you run rodas update' },
       ], { initial: 'no' });
       if (['yes', 'no'].includes(answer)) { state.enabled = answer === 'yes'; await atomicJson(statePath(home), state); }
     }
     const now = options.now ?? Date.now();
-    if (state.checkedVersion === current && state.checkedChannel === channel && Number.isFinite(state.checkedAt) && now - state.checkedAt >= 0 && now - state.checkedAt < 86400000) {
+    if (state.checkedVersion === current && state.checkedChannel === channel && Number.isFinite(state.checkedAt) && now - state.checkedAt >= 0 && now - state.checkedAt < UPDATE_CHECK_INTERVAL_MS) {
       if (newerVersion(state.availableVersion, current)) ui.info('Rodas ' + state.availableVersion + ' is available on GitHub. Run rodas update to install it.');
       return;
     }

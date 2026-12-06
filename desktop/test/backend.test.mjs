@@ -47,6 +47,107 @@ test('reply attribution survives compaction archives and does not guess for olde
   assert.equal(view.history[1].model, undefined); assert.equal(view.history[1].provider, undefined);
   assert.equal(view.history[2].model, 'second-model'); assert.equal(view.history[2].provider, 'second-provider');
 });
+test('per-model API protocols persist, route native requests, and preserve conversation history', async t => {
+  const requests = [];
+  const baseUrl = await server(t, (req, res, body) => {
+    requests.push({ url: req.url, body });
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(answer(req.url.endsWith('/messages') ? 'messages' : 'responses')));
+  });
+  const { backend, root, vault } = await fixture(t, { baseUrl });
+  await backend.dispatch('newSession');
+  backend.session.history.push({ role: 'user', text: 'Keep the original conversation.' });
+  await sessions.saveSession(backend.session);
+  const id = backend.session.id;
+  const selected = await backend.dispatch('setProtocol', { protocol: 'messages' });
+  assert.equal(selected.session.id, id);
+  assert.equal(selected.session.protocol, 'messages');
+  assert.equal(selected.providers[0].protocol, 'responses');
+  assert.equal(selected.providers[0].modelProtocols['test-model'], 'messages');
+  assert.equal(selected.session.history[0].text, 'Keep the original conversation.');
+  await backend.dispatch('switchModel', { provider: 'fixture', model: 'another-model' });
+  assert.equal(backend.session.protocol, 'responses');
+  await backend.dispatch('switchModel', { provider: 'fixture', model: 'test-model' });
+  assert.equal(backend.session.protocol, 'messages');
+  await backend.dispatch('send', { text: 'Reply using the selected API.' });
+  await waitFor(() => backend.status === 'complete' && backend.session.history.at(-1)?.role === 'assistant');
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].url.endsWith('/messages'));
+  assert.equal(requests[0].body.model, 'test-model');
+  assert.ok(requests[0].body.messages.some(item => JSON.stringify(item).includes('Keep the original conversation.')));
+  const before = JSON.stringify((await config.loadConfig()).profiles);
+  await assert.rejects(backend.dispatch('setProtocol', { protocol: 'invalid' }), /Protocol must/);
+  assert.equal(JSON.stringify((await config.loadConfig()).profiles), before);
+  backend.status = 'running';
+  await assert.rejects(backend.dispatch('setProtocol', { protocol: 'responses' }), /current turn finishes/);
+  backend.status = 'complete';
+  await backend.close();
+  const reopened = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault });
+  t.after(() => reopened.close());
+  await reopened.initialize();
+  assert.equal(reopened.session.id, id);
+  assert.equal(reopened.session.protocol, 'messages');
+  assert.equal(reopened.session.history[0].text, 'Keep the original conversation.');
+  const reset = await reopened.dispatch('setProtocol', { protocol: 'default' });
+  assert.equal(reset.session.protocol, 'responses');
+  assert.equal(reset.session.id, id);
+  assert.ok(reset.session.history.length >= 3);
+  assert.equal(Object.hasOwn((await config.loadConfig()).profiles.fixture.modelProtocols, 'test-model'), false);
+});
+
+test('failed unanswered desktop messages can be removed after errors and remain removed after reopening', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (_req, res) => {
+    requests++;
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Fixture provider rejected the request.' } }));
+  });
+  const { backend, root, vault } = await fixture(t, { baseUrl });
+  await backend.dispatch('newSession');
+  const id = backend.session.id;
+  backend.session.history.push({ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'Earlier answer' });
+  await sessions.saveSession(backend.session);
+  await backend.dispatch('send', { text: 'Failed request one' });
+  await waitFor(() => backend.status === 'error');
+  await backend.dispatch('send', { text: 'Failed request two' });
+  await waitFor(() => backend.status === 'error');
+  assert.equal(requests, 2);
+  let view = backend.view();
+  assert.deepEqual(view.session.history.filter(turn => Number.isInteger(turn.deleteIndex)).map(turn => turn.text), ['Failed request one', 'Failed request two']);
+  await assert.rejects(backend.dispatch('deleteFailedMessage', { sessionId: id, index: 0, text: 'Earlier question' }), /already has a response/);
+  await assert.rejects(backend.dispatch('deleteFailedMessage', { sessionId: id, index: 2, text: 'stale text' }), /changed/);
+  await assert.rejects(backend.dispatch('deleteFailedMessage', { sessionId: 'another-session', index: 2, text: 'Failed request one' }), /no longer selected/);
+  backend.status = 'running';
+  await assert.rejects(backend.dispatch('deleteFailedMessage', { sessionId: id, index: 2, text: 'Failed request one' }), /Stop the current turn/);
+  backend.status = 'error';
+  view = await backend.dispatch('deleteFailedMessage', { sessionId: id, index: 2, text: 'Failed request one' });
+  assert.equal(view.session.id, id);
+  assert.deepEqual(view.session.history.map(turn => turn.text), ['Earlier question', 'Earlier answer', 'Failed request two']);
+  await backend.close();
+  const reopened = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault });
+  t.after(() => reopened.close());
+  await reopened.initialize();
+  view = reopened.view();
+  assert.equal(view.session.history.at(-1).deleteIndex, 2);
+  view = await reopened.dispatch('deleteFailedMessage', { sessionId: id, index: 2, text: 'Failed request two' });
+  assert.deepEqual(view.session.history.map(turn => turn.text), ['Earlier question', 'Earlier answer']);
+  assert.equal(view.error, '');
+  assert.equal(view.status, 'idle');
+  assert.equal(requests, 2);
+  const saved = await sessions.loadSession(id, reopened.profile('fixture'), reopened.project);
+  assert.equal(saved.history.length, 2);
+  assert.equal(saved.run, undefined);
+});
+
+test('failed-message deletion preserves completed tool calls and compaction archives', () => {
+  const view = publicSession({ run: { status: 'error' }, compactions: [{ history: [{ role: 'user', text: 'Archived' }] }], history: [
+    { role: 'user', text: 'Edit a file' }, { role: 'assistant', text: '', native: [] }, { role: 'tool', text: 'File changed' },
+    { role: 'user', text: 'Failed follow-up' },
+  ] });
+  assert.deepEqual(view.history.filter(turn => Number.isInteger(turn.deleteIndex)).map(turn => turn.text), ['Failed follow-up']);
+  assert.equal(publicSession({ run: { status: 'complete' }, history: [{ role: 'user', text: 'Successful request' }] }).history[0].deleteIndex, undefined);
+});
+
 test('project selection and safe defaults persist across desktop restarts', async t => {
   const { backend, root, vault, project } = await fixture(t);
   const canonicalProject = await realpath(project);
@@ -57,6 +158,109 @@ test('project selection and safe defaults persist across desktop restarts', asyn
   const second = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => second.close());
   await second.initialize();
   assert.equal(second.project, canonicalProject); assert.equal(second.session.id, id); assert.equal(second.view().session.taskMode, 'edit');
+});
+
+test('desktop skill browsing, activation, deactivation, imports, and resume persist without model requests', async t => {
+  const { backend, root, vault } = await fixture(t);
+  const catalog = await backend.dispatch('skills');
+  assert.ok(catalog.entries.length >= 50); assert.equal(backend.session, null);
+  const preview = await backend.dispatch('skills', { action: 'show', name: 'javascript' });
+  assert.ok(preview.detail.body); assert.equal(backend.session, null);
+  await backend.dispatch('skills', { action: 'use', name: 'javascript' }); const id = backend.session.id;
+  assert.deepEqual(backend.view().session.skills, ['javascript']);
+  await backend.dispatch('skills', { action: 'off', name: 'javascript' });
+  assert.deepEqual(backend.view().session.skills, []); assert.deepEqual(backend.view().session.disabledSkills, ['javascript']);
+  await backend.dispatch('skills', { action: 'use', name: 'javascript' });
+  const source = join(root, 'custom'); await mkdir(source); await writeFile(join(source, 'SKILL.md'), '---\nname: local-workflow\ndescription: Local fixture work.\n---\nLocal instructions.');
+  const imported = await backend.dispatch('skills', { action: 'add', source });
+  assert.ok(imported.entries.some(item => item.name === 'local-workflow' && item.source === 'workspace'));
+  await assert.rejects(backend.dispatch('skills', { action: 'use', name: 'missing' }), /Unknown skill/);
+  assert.deepEqual(backend.session.skills, ['javascript']);
+  await backend.close();
+  const restored = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => restored.close());
+  await restored.initialize(); assert.equal(restored.session.id, id);
+  assert.deepEqual(restored.view().session.skills, ['javascript']); assert.deepEqual(restored.view().session.disabledSkills, []);
+});
+
+test('desktop retry preferences validate before mutation and reach the daemon request', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (_req, res) => { requests++; res.writeHead(503, { 'retry-after': '0' }); res.end('busy'); });
+  const { backend } = await fixture(t, { baseUrl });
+  await backend.dispatch('configure', { key: 'maxRetries', value: 3 });
+  for (const value of [-1, 21, 2.5, '3', null]) await assert.rejects(backend.dispatch('configure', { key: 'maxRetries', value }), /maxRetries/);
+  assert.equal((await config.loadConfig()).profiles.fixture.maxRetries, 3);
+  await backend.dispatch('send', { text: 'Try provider' }); await waitFor(() => backend.status === 'error');
+  assert.equal(requests, 4); assert.match(backend.view().error, /503/);
+  await backend.dispatch('configure', { key: 'maxRetries', value: 'default' });
+  assert.equal((await config.loadConfig()).profiles.fixture.maxRetries, undefined);
+  assert.equal(backend.view().providers[0].maxRetries, 5);
+});
+
+test('desktop continue and retry keep saved context without adding a user message or repeating an edit', async t => {
+  let requests = 0, release;
+  const baseUrl = await server(t, async (_req, res, body) => {
+    requests++;
+    if (requests === 1) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { tool: { name: 'write_file', arguments: { path: 'once.txt', content: 'Write once' } } }))); }
+    else if (requests === 2) { res.writeHead(400); res.end('Fixture request failure'); }
+    else {
+      assert.equal(body.input.filter(item => item.role === 'user').length, 1);
+      assert.ok(body.input.some(item => item.type === 'function_call_output' && item.output.includes('Wrote once.txt')));
+      await new Promise(done => { release = done; });
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Recovered with context.' })));
+    }
+  });
+  const { backend, project } = await fixture(t, { baseUrl, confirm: async () => true });
+  await assert.rejects(backend.dispatch('continueTask'), /No conversation/);
+  await backend.dispatch('newSession'); await backend.dispatch('setPermission', { permission: 'full-access' });
+  await backend.dispatch('send', { text: 'Write once.txt' }); await waitFor(() => backend.status === 'error');
+  const id = backend.session.id;
+  await backend.dispatch('continueTask'); await waitFor(() => release);
+  await assert.rejects(backend.dispatch('continueTask'), /already running/);
+  release(); await waitFor(() => backend.status === 'complete');
+  assert.equal(requests, 3); assert.equal(backend.session.id, id);
+  assert.equal(backend.session.history.filter(item => item.role === 'tool').length, 1);
+  assert.equal(await readFile(join(project, 'once.txt'), 'utf8'), 'Write once');
+  assert.equal(backend.view().session.history.at(-1).text, 'Recovered with context.');
+});
+
+for (const consent of [true, false]) {
+  test('agent-requested desktop skill activation asks once and persists consent ' + consent, async t => {
+    let requests = 0;
+    const baseUrl = await server(t, (_req, res, body) => {
+      requests++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (requests === 1) res.end(JSON.stringify(answer('responses', { tool: { name: 'load_skill', arguments: { name: 'html', resource: 'SKILL.md', start_line: 1, end_line: 100 } } })));
+      else { assert.equal(body.instructions.includes('Active skill $html'), consent); res.end(JSON.stringify(answer('responses', { text: 'Finished skill request' }))); }
+    });
+    const { backend } = await fixture(t, { baseUrl });
+    await backend.dispatch('send', { text: 'Build a page' });
+    await waitFor(() => backend.requests.length);
+    assert.equal(backend.requests[0].kind, 'approve'); assert.equal(backend.requests[0].args[0], 'skill');
+    assert.deepEqual(backend.view().session.skills, []);
+    await backend.dispatch('reply', { id: backend.requests[0].id, value: consent });
+    await waitFor(() => backend.status === 'complete');
+    assert.deepEqual(backend.view().session.skills, consent ? ['html'] : []);
+    assert.deepEqual((await sessions.loadSession(backend.session.id, backend.profile('fixture'), backend.project)).skills || [], consent ? ['html'] : []);
+    assert.equal(requests, 2);
+  });
+}
+
+test('desktop skill choices during a turn reach the following model request without queueing commands', async t => {
+  let requests = 0, release, received;
+  const baseUrl = await server(t, async (_req, res, body) => {
+    requests++;
+    if (requests === 1) {
+      await new Promise(done => { release = done; });
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { tool: { name: 'list_files', arguments: { path: '.', recursive: false } } })));
+    } else { received = body; res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Used selected workflow' }))); }
+  });
+  const { backend } = await fixture(t, { baseUrl });
+  await backend.dispatch('send', { text: 'Explore' }); await waitFor(() => release);
+  await backend.dispatch('skills', { action: 'use', name: 'javascript' });
+  release(); await waitFor(() => backend.status === 'complete');
+  assert.match(received.instructions, /Active skill \$javascript/);
+  assert.deepEqual(backend.view().session.skills, ['javascript']);
+  assert.equal(backend.session.pendingMessages?.length || 0, 0); assert.equal(requests, 2);
 });
 
 test('project path aliases resolve to one canonical project across restarts', async t => {

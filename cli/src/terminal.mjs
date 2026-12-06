@@ -10,8 +10,11 @@ export function listenKeys(input, listener, { platform = process.platform, escap
   const decoder = new PassThrough();
   const utf8 = new StringDecoder('utf8');
   emitKeypressEvents(decoder);
-  let pending = '', timer;
+  let pending = '', timer, bracketed = false;
   const dispatch = (text, key = {}) => {
+    if (key.name === 'paste-start') bracketed = true;
+    if (key.name === 'paste-end') bracketed = false;
+    if (bracketed) key = { ...key, pasted: true };
 
     if (platform === 'win32' && key.sequence === '\x08' && !key.meta) key = { ...key, name: 'backspace', ctrl: true };
     listener(text, key);
@@ -54,7 +57,13 @@ export function listenKeys(input, listener, { platform = process.platform, escap
       const raw = pending.slice(0, size); pending = pending.slice(size); sequence(raw);
     }
   };
-  const onData = data => { pending += typeof data === 'string' ? data : utf8.write(data); drain(); };
+  const onData = data => {
+    const text = typeof data === 'string' ? data : utf8.write(data);
+    if (!bracketed && !pending && text.length > 1 && /[\r\n\t]/.test(text) && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) {
+      dispatch(text, { name: 'paste' }); return;
+    }
+    pending += text; drain();
+  };
 
   input.on('data', onData); input.on('keypress', dispatch);
   let stopped = false;
@@ -116,7 +125,7 @@ export function readKeys(ui, { render, keypress, commit = () => {}, bracketedPas
   const region = ui.screen?.active ? ui.screen.region() : new LiveRegion(ui.output);
   return new Promise((resolve, reject) => {
     let finished = false, scheduled;
-    const redraw = () => { if (!finished) { try { const frame = render(); region.draw(frame.lines, frame.cursor); } catch (error) { finish(null, error); } } };
+    const redraw = () => { if (!finished) { try { const frame = render(); region.draw(frame.lines, frame.cursor, frame.leading); } catch (error) { finish(null, error); } } };
     const schedule = () => { if (!scheduled && !finished) scheduled = setImmediate(() => { scheduled = null; redraw(); }); };
     const finish = (result, error) => {
       if (finished) return; finished = true;
@@ -130,7 +139,18 @@ export function readKeys(ui, { render, keypress, commit = () => {}, bracketedPas
       if (error) reject(error); else { try { commit(result); resolve(result); } catch (failure) { reject(failure); } }
     };
     const onEnd = () => finish(null), onError = error => finish(null, error);
+    let clipboardPending = false;
     const onKey = (text, key = {}) => {
+      if (finished) return;
+      if (bracketedPaste && !key.pasted && key.ctrl && key.name === 'v') {
+        if (clipboardPending) return;
+        clipboardPending = true;
+        Promise.resolve().then(() => ui.readClipboard()).then(text => {
+          if (!finished) onKey(text, { name: 'paste' });
+        }).catch(error => { if (!finished) ui.error(error.message); }).finally(() => { clipboardPending = false; schedule(); });
+        return;
+      }
+      if (clipboardPending && ['return', 'enter', 'tab'].includes(key.name)) return;
       try { keypress(text, key, finish); schedule(); } catch (error) { finish(null, error); }
     };
     const stopKeys = listenKeys(ui.input, onKey); ui.input.once('end', onEnd); ui.input.once('error', onError);

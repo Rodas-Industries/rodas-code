@@ -1,4 +1,5 @@
 import { HOOK_CATALOG } from './hooks.mjs';
+import { PROTOCOLS } from './config.mjs';
 
 export const MODES = [
   { value: 'ask', label: 'Ask before changes', description: 'Approve file edits and shell commands' },
@@ -19,6 +20,7 @@ export const COMMANDS = [
   { name: '/skills', args: '[list|show|use|off|add] [name/path]', description: 'Browse, activate, or import SKILL.md workflows', group: 'Configure', aliases: [] },
   { name: '/config', args: '[set <key> [value]]', description: 'Inspect or update harness and provider settings', group: 'Configure', aliases: [] },
   { name: '/reasoning', args: '[level|status|models|configure|reset]', description: 'Choose model-specific reasoning, including xhigh and max where supported', group: 'Configure', aliases: [] },
+  { name: '/protocol', args: '[format|default|status]', description: 'Set the API protocol for the selected model and provider', group: 'Configure', aliases: [] },
   { name: '/tools', args: '[on|off]', description: 'Toggle workspace tools for this session', group: 'Configure', aliases: [] },
   { name: '/mcp', args: '[add|list|test|auth|env|enable|disable|remove]', description: 'Set up MCP servers and inspect their tools', group: 'Configure', aliases: [] },
   { name: '/new', args: '', description: 'Start fresh and keep the previous session saved', group: 'Session', aliases: [] },
@@ -110,6 +112,7 @@ export function commandCompletions(line, { providers = [], models = [], reasonin
   if (name === '/key') values = keys.map(value => ({ value }));
   if (name === '/resume') values = [{ value: 'latest', description: 'Most recent compatible session' }, ...sessions.map(session => ({ value: session.id.slice(0, 8), description: session.title }))];
   if (name === '/reasoning') values = ['default', ...reasoningLevels, 'status', 'models', 'configure', 'reset'].map(value => ({ value }));
+  if (name === '/protocol') values = ['default', ...PROTOCOLS, 'status'].map(value => ({ value }));
   if (name === '/tools') values = ['on', 'off'].map(value => ({ value }));
   if (name === '/queue') values = ['send', 'clear', 'remove'].map(value => ({ value }));
   if (name === '/skills') values = (running ? ['list', 'show'] : ['list', 'show', 'use', 'off', 'add']).map(value => ({ value }));
@@ -123,8 +126,9 @@ export function commandCompletions(line, { providers = [], models = [], reasonin
     const action = query.split(' ')[0]; values = keys.map(key => ({ value: `${action} ${key}` }));
   }
   if (name === '/config') {
-    values = ['maxSteps', 'model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
+    values = ['maxRetries', 'maxSteps', 'model', 'baseUrl', 'protocol', 'apiKeyEnv', 'maxTokens', 'contextWindow', 'reasoning', 'thinkingBudget', 'responsesInclude', 'routerAccount', 'clientIdentity', 'userAgent'].map(key => ({ value: `set ${key} ` }));
     if (query.startsWith('set maxSteps ')) values = [{ value: 'set maxSteps', description: 'Open the step-limit picker' }, ...['default', '30', '60', '100', '200', '500', '1000'].map(value => ({ value: 'set maxSteps ' + value }))];
+    if (query.startsWith('set maxRetries ')) values = ['default', '0', '3', '5', '8', '10', '20'].map(value => ({ value: 'set maxRetries ' + value }));
     if (query.startsWith('set routerAccount ')) values = ['auto', 'true', 'false'].map(value => ({ value: 'set routerAccount ' + value }));
     if (query.startsWith('set clientIdentity ')) values = ['auto', 'rodas', 'codex', 'claude-code'].map(value => ({ value: 'set clientIdentity ' + value }));
     if (query.startsWith('set userAgent ')) values = [{ value: 'set userAgent default', description: 'Restore the identity preset user agent' }];

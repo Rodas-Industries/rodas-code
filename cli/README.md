@@ -6,6 +6,17 @@ Rodas is a terminal coding agent with file editing, shell tools, MCP, and persis
 
 Node.js **22+**. Windows, macOS, and Linux. Native provider integrations, with the official MCP SDK for external tools. No build step.
 
+## in 0.9.7
+
+- 50 bundled skills, including HTML, CSS, JavaScript, TypeScript, React, forms, layout, accessibility, Windows compatibility, testing, packaging, and release workflows.
+- Successful agent skill loading activates and saves the skill for subsequent requests. Full access permits automatic activation; other modes request confirmation. Explicit user activation through /skills use or $skill-name remains available.
+- Temporary provider failures retry up to five times per key by default, with cancellation and visible retry status. Set /config set maxRetries 8 for the current provider, 0 to disable retries, or default to restore five. Valid range: 0 to 20. The same setting works with rodas config set maxRetries 8 outside a conversation.
+- Desktop now has a searchable skill browser, activation chips, local imports, /continue, /retry, /config, /stop, /thinking, /status, /usage, /context, /queue, and /resume. Continuation uses saved context and does not replay completed tools.
+- Mouse-wheel scrolling during generation moves three rows per event. The live response preview scrolls with the transcript without disappearing on the first step.
+- Model messages remain in the main conversation when tools start, including messages between tool rounds. Tool previews stay bounded so they leave room for the conversation.
+- Run rodas resume to open the same conversation picker as /resume. Use rodas resume <id> or rodas resume latest to open a conversation directly, with its saved model, provider, permissions, and history.
+- Built-in web_search returns public source titles, URLs, and snippets on every supported protocol. DuckDuckGo works without a key. Set BRAVE_SEARCH_API_KEY in the process environment to use Brave Search instead. Search queries go to that service; avoid private data. Verification challenges and service errors are reported explicitly. Search does not execute web scripts or read local files and remains available in Plan and read-only modes.
+
 ## in 0.9.6
 
 The shared engine encourages independent tool calls in one model response across all native protocols. Tool results remain paired with their calls and permissions are checked for every operation. Replies save their requested model and provider for Desktop history. RTK is detected automatically and preferred for shell use; if missing, the first shell call offers an optional install, subject to shell permissions. Declining is remembered for that conversation.
@@ -57,7 +68,7 @@ The hosted router and profiles created from the Rodas Router preset are detected
 - Broader workspace search and detection of repeated tool loops that make no progress.
 
 ~~~text
-◆ Rodas v0.9.6  coding agent
+◆ Rodas v0.9.7  coding agent
 
   your-model-alias · rodas · responses
   ~/work/my-project
@@ -124,7 +135,7 @@ Build a shareable npm tarball:
 
 ~~~sh
 npm pack
-npm install --global ./rodas-cli-0.9.6.tgz
+npm install --global ./rodas-cli-0.9.7.tgz
 ~~~
 
 `npm pack` runs syntax checks and the test suite first. The tarball contains the executable, source modules, README, license, and dependency declarations. npm installs its MCP SDK dependencies automatically. It includes no local configuration, tests, or credentials. You can share this tarball directly.
@@ -143,11 +154,11 @@ The registry commands depend on publication and package-name availability; creat
 
 On the first interactive startup, Rodas asks whether to enable automatic updates from the Rodas-Industries/rodas-code GitHub repository. Choose with the arrow keys and Enter. Keeping updates manual is selected initially; cancelling defers the question. Your answer is saved in the Rodas data directory, separately from provider credentials.
 
-Rodas checks GitHub once per day at interactive startup, before opening or resuming a conversation, even when automatic installation is disabled. If an update is available, it shows the version and how to install it. The notice stays available on subsequent startups using the cached check. Cancelling the automatic-installation question defers that choice while keeping update checks active.
+Each interactive CLI startup checks GitHub before opening or resuming a conversation, reusing a cached check for up to one hour, even when automatic installation is disabled. The check runs when you open the CLI, independently of the daemon. If an update is available, it shows the version and how to install it. The notice stays available on subsequent startups using the cached check. Cancelling the automatic-installation question defers that choice while keeping update checks active.
 
 The update channel follows the installed version automatically. **Preview** builds, including every `0.x` version and semantic prereleases such as `1.0.0-beta.1`, can receive newer GitHub prereleases or stable releases. **Stable** builds, starting with `1.0.0` without a prerelease suffix, receive only stable releases. After a preview build upgrades to a stable build, subsequent checks use the stable channel. `/update status` or `rodas update status` shows the active channel. The checker scans the release list and selects the highest eligible semantic version, regardless of publication order.
 
-Only when automatic installation is enabled does Rodas download the newer eligible release package, verify its SHA256 checksum and package identity, install it globally with npm, and relaunch with your original arguments. A source-checkout launch also updates and relaunches the global installation. Existing daemon tasks continue independently. Checks do not run during a task, in exec mode, or for help and version commands. Turning automatic updates off keeps daily checks and notifications enabled.
+Only when automatic installation is enabled does Rodas download the newer eligible release package, verify its SHA256 checksum and package identity, install it globally with npm, and relaunch with your original arguments. A source-checkout launch also updates and relaunches the global installation. Existing daemon tasks continue independently. Checks do not run during a task, in exec mode, or for help and version commands. Turning automatic updates off keeps startup checks with the one-hour cache and notifications enabled.
 
 ~~~sh
 rodas update on       # Enable automatic startup updates
@@ -169,15 +180,15 @@ To publish and test an update:
 
 1. Push the versioned code and `.github/workflows/release.yml` to `Rodas-Industries/rodas-code`.
 2. On GitHub, open **Releases**, choose **Create a new release** or **Draft a new release**, and create a tag matching the package version, such as `v0.9.5`, from that commit. Mark `0.x` releases as prereleases. For preview versions after 1.0, use a prerelease suffix such as `v1.1.0-beta.1` and mark the release as a prerelease. Publish stable versions such as `v1.0.0` with the prerelease option unchecked.
-3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.6.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
-4. From an older installed CLI, run `rodas update check`. This checks immediately, bypassing the daily startup interval, and leaves the installation unchanged.
+3. Wait for the **Release package** workflow to finish. Confirm the release has `rodas-cli-0.9.7.tgz` and `SHA256SUMS` attached, using your release version in the filename. GitHub's generated source archives do not replace these assets.
+4. From an older installed CLI, run `rodas update check`. This checks immediately, bypassing the one-hour startup cache, and leaves the installation unchanged.
 5. Run `rodas update` to test downloading, verifying, and installing that release, then run `rodas --version` to confirm the installed version.
 
 Publishing to npm is separate and is not required for GitHub updates. If GitHub Actions is unavailable, you can run `npm pack`, calculate the archive's SHA256, and attach the archive and a `SHA256SUMS` file to the release yourself. Each checksum line must contain the hash, two spaces, and the archive filename.
 
-After renaming the GitHub repository, installations through `0.9.4` may need a one-time manual install of `rodas-cli-0.9.6.tgz`: those older updaters validate release asset URLs against the former repository path. Version `0.9.5` and later use the new repository directly.
+After renaming the GitHub repository, installations through `0.9.4` may need a one-time manual install of `rodas-cli-0.9.7.tgz`: those older updaters validate release asset URLs against the former repository path. Version `0.9.5` and later use the new repository directly.
 
-The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.6.tgz`. Later preview releases can then be discovered through the updater.
+The original `0.9.0` and `0.9.1` updaters check stable releases only. To bootstrap preview updates from those versions, install a current package archive once using `npm install --global ./rodas-cli-0.9.7.tgz`. Later preview releases can then be discovered through the updater.
 
 ## Start with Rodas Router
 
@@ -334,7 +345,7 @@ The harness provides `list_files`, `read_file`, `search_files` (literal text), `
 
 New interactive sessions default to `ask`; new non-interactive tasks default to `read-only`. To permit automated edits, select `--permission auto-edit`. To permit unattended command execution, select `--permission full-access`. **Shell commands are not OS-sandboxed** and run with your user's host and network access. Only use full access with a trusted model and task.
 
-File tools restrict paths to the selected workspace, reject symlink escapes, protect `.git`, `.rodas`, common credential files, and `.env*`, and limit file/output sizes. These checks are defense in depth, not an OS security boundary. File contents read by the agent are sent to your configured API. Read-only mode still permits this transmission. Secret detection is filename-based and cannot identify every secret.
+File tools restrict paths to the selected workspace, reject symlink escapes, protect `.git`, `.rodas`, common credential files, and `.env*`, and limit file/output sizes. Placeholder templates ending in `.example`, `.sample`, or `.template`, such as `.env.example` and `.env.production.example`, can be listed, searched, read, and edited with normal permissions. Use placeholder values in these templates. Real env files such as `.env` and `.env.local` remain protected, including through symlinks. These checks are defense in depth, not an OS security boundary. File contents read by the agent are sent to your configured API. Read-only mode still permits this transmission. Secret detection is filename-based and cannot identify every secret.
 
 Each conversation saves its permission mode. Changing /permissions saves immediately, and /resume, /sessions, --resume, and exec --resume restore that conversation’s mode automatically. An explicit --permission overrides and saves the selected mode. Forks, model/provider switches, and /new retain the current mode. Older conversations without a saved mode use ask interactively or read-only for exec. The status line and resume notice show the active mode.
 
@@ -344,7 +355,7 @@ Approvals show the proposed file changes or exact shell command. Rodas checks fo
 
 Successful built-in file writes and edits display a unified diff: red removed lines, green added lines, file names, line ranges, and addition/removal counts. Large diffs have a compact preview; **Ctrl+T** opens every changed hunk. Diffs are saved with tool results and included in session exports. Writes that are denied, fail, or leave identical content do not show a completed change. Changes made through shell commands or MCP tools can be inspected using Git with /diff; automatic per-call diffs apply to the built-in write_file and edit_file tools.
 
-Rodas includes the workspace's root `AGENTS.md` in the system prompt and instructs the model to read applicable nested instructions. References to files outside the workspace are subject to the normal tool permissions. It does not silently expand arbitrary external instruction files.
+Rodas checks the workspace's root `AGENTS.md` before each model request and includes its contents in the system prompt when present. The model receives an explicit status when the file is absent and is told to discover applicable nested instruction files before reading them. Already loaded root instructions do not need another tool read. References to files outside the workspace are subject to the normal tool permissions. It does not silently expand arbitrary external instruction files.
 
 ## Subagents, plans, and questions
 
@@ -385,7 +396,7 @@ Use /thinking to toggle thinking previews, or /thinking on, /thinking off, and /
 
 Thinking events are supported for Anthropic Messages, Responses, compatible Chat Completions providers that return reasoning_content or reasoning, and both native Gemini protocols. Responses requests with a configured reasoning effort request an automatic reasoning summary. Gemini Interactions requests automatic thought summaries, and generateContent requests thoughts when a native thinking configuration is set. A provider that exposes no readable thinking still gets the animated waiting indicator. Daemon reconnects restore the current activity and available thinking preview without starting another generation.
 
-Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.5 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. While browsing earlier output, the live response preview makes room for history. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
+Interactive Rodas uses the full terminal with a pinned RODAS / 0.9.7 header and a composer at the bottom. The mouse wheel, Page Up / Page Down, or Shift+Up / Shift+Down scroll conversation output; End returns to the latest output when scrolled. Scrolling works while idle and during a task, keeps the draft intact, and holds your place when new output arrives. The live response preview scrolls with the transcript. The wheel also scrolls the expanded Ctrl+T transcript and model/provider menus. Hold Shift while dragging to use terminal text selection when mouse reporting is active. Resizing keeps the header visible. Exiting clears the display and prints the saved session's reconnect command, including for a new conversation with no messages.
 
 Press **Shift+Tab** to switch between **Edit** and the visibly marked **Plan mode**, including while working. You can also use /task-mode plan or /task-mode edit. Plan mode enforces read-only file inspection: file writes, shell commands, MCP calls, and shell hooks are blocked even with full-access permissions. Switching modes affects the next tool boundary. The mode is saved with the conversation. In Edit mode the agent can still maintain a plan with update_plan without asking you to switch modes.
 
@@ -581,6 +592,8 @@ Type `/` to open a live command menu. ↑↓ selects suggestions, Tab fills a co
 
 At a normal prompt, ↑↓ browses input history; Ctrl+A/E moves to the beginning/end of the line, Backspace deletes one character, **Ctrl+Backspace**, Alt+Backspace, or Ctrl+W deletes a word, and Ctrl+U/K deletes before/after the cursor. Windows VT input uses DEL for ordinary Backspace and BS for Ctrl+Backspace; extended key encodings preserve explicit modifiers. Unix DEL and BS retain normal single-character deletion. Alt+Enter, supported Shift+Enter terminals, or a trailing backslash + Enter inserts a newline. Bracketed paste preserves multiline input without submitting it. Ctrl+C clears a draft and exits when the idle prompt is empty. Setup questions and menus cancel on Ctrl+C or Escape.
 
+Ctrl+V reads text from the system clipboard into the draft, including multiline content and tabs. Clipboard reads use PowerShell on Windows, `pbpaste` on macOS, and `wl-paste`, `xclip`, or `xsel` on Linux. Terminal paste shortcuts such as Ctrl+Shift+V and right-click also work. Multiline paste packets without bracketed markers stay in the draft too. Press Enter separately to send or steer, or Tab separately to queue a follow-up during work.
+
 Long pastes (500 characters or more) appear in the composer as `[Pasted Content N chars]`. The full text is sent to the model. Arrow keys move around a pasted block, and Backspace/Delete removes the block as a unit. Paste contents survive draft restoration and Enter/Tab submission while the agent is working. Small pastes remain visible as ordinary text.
 
 **During a running task**, the composer remains editable below compact response and tool cards:
@@ -595,7 +608,7 @@ Long pastes (500 characters or more) appear in the composer as `[Pasted Content 
 
 Queued messages appear above the composer. Multiple follow-ups run in order; steering messages take priority within the active task. A currently running tool finishes or is cancelled before a steering message is applied, and tool calls remain paired with their results. If a text-only answer finishes while an Enter message is waiting, Rodas continues with that message. After cancellation or an error the queue stays held until `/queue send`; use `/queue`, `/queue remove 2`, or `/queue clear` to inspect or change it. Pending messages are saved with the session at turn boundaries and on graceful cancellation. Permission prompts temporarily take over input and restore the draft afterward. While running, Enter executes /status, /usage, /context, /help, /queue (list, clear, remove), /skills list or show, /transcript, and /stop immediately. These commands never become model messages. Commands that change the model, session, or configuration require an idle prompt; rejected commands keep your draft. Tab completes live commands when suggestions are present. Slash commands are never queued as model messages; if completion has no matches, Tab preserves the command draft. Tab queues ordinary message drafts after the current task.
 
-While working, intermediate responses and tool activity use bounded cards. The completed final answer is printed in full in the main terminal, preserving all text and code blocks. Ctrl+T opens the full transcript during work or at the idle prompt, including archived conversations, complete tool outputs, and saved file diffs. Scroll with arrows, PgUp/PgDn, or Home/End. Ctrl+T or Esc returns to your draft; Esc inside the transcript closes the panel without cancelling the task. The interface uses a bordered input area, highlighted searchable menus, a provider/model status line, and timed tool results. Raw input stays owned through prompt/menu/task transitions, preventing Windows from echoing arrow sequences during loading. Key sequences and fragmented UTF-8 are decoded before editing. The original terminal mode is restored on exit.
+While working, model messages are kept in full in the main conversation as each response finishes. Tool activity uses bounded cards and cannot evict those messages. The completed final answer is printed in full in the main terminal, preserving all text and code blocks. Ctrl+T opens the full transcript during work or at the idle prompt, including archived conversations, complete tool outputs, and saved file diffs. Scroll with arrows, PgUp/PgDn, or Home/End. Ctrl+T or Esc returns to your draft; Esc inside the transcript closes the panel without cancelling the task. The interface uses a bordered input area, highlighted searchable menus, a provider/model status line, and timed tool results. Raw input stays owned through prompt/menu/task transitions, preventing Windows from echoing arrow sequences during loading. Key sequences and fragmented UTF-8 are decoded before editing. The original terminal mode is restored on exit.
 
 The status line shows **estimated context left**, separately from cumulative billed tokens in `/usage`. `/context` shows the input estimate, output reservation, configured window, and compaction count. Rodas estimates serialized request tokens and calibrates against provider input usage when available (including Anthropic cached input). Estimates can differ from the model's tokenizer. The fallback window is 128,000 tokens; set the actual limit for each provider/model with `/config set contextWindow 200000` or `rodas config set contextWindow 200000`. Router aliases use the configured limit; Rodas does not assume their underlying model. Update this setting when switching models with different limits.
 
@@ -613,7 +626,7 @@ echo "Review the parser" | rodas exec --json
 
 In scripting mode (`rodas exec` or piped stdin), standard output contains model text and standard error contains status output. Interactive sessions keep the transcript and live UI on the same stream so wrappers cannot reorder answers and prompts; this is normally stderr, falling back to a visible stdout terminal if stderr alone is redirected. `--json` emits JSONL events on stdout: `turn.started`, `api.diagnostics`, `mcp.status`, `text.delta`, `tool.started`, `tool.completed`, `turn.completed`, and `turn.error`. Tool events contain tool arguments and results. Token totals represent API-reported session usage, not a billing estimate. Exit status is nonzero on failure; cancellation uses 130.
 
-The agent defaults to 30 inference steps per task to bound runaway loops and API costs. A step is one model request and its tool batch, rather than one token or one individual tool call. Use `/config set maxSteps` inside Rodas to choose and save a higher limit, `/config set maxSteps 200` to enter one directly, or `rodas --max-steps 200` for a temporary override; the accepted range is 1 to 1000. Reaching the limit saves progress; use `/continue` or `--resume` to continue. HTTP 408/429/500/502/503/504 failures and initial network failures retry twice before a stream is accepted. Retries respect `Retry-After`, capped at 30 seconds. Interrupted streams are reported rather than silently added to history or used to execute partial tool calls.
+The agent defaults to 30 inference steps per task to bound runaway loops and API costs. A step is one model request and its tool batch, rather than one token or one individual tool call. Use `/config set maxSteps` inside Rodas to choose and save a higher limit, `/config set maxSteps 200` to enter one directly, or `rodas --max-steps 200` for a temporary override; the accepted range is 1 to 1000. Reaching the limit saves progress; use `/continue` or `--resume` to continue. Temporary HTTP failures and initial network failures retry up to five times by default before a stream is accepted. Configure the provider's retry budget with `/config set maxRetries`. Retries respect `Retry-After`, capped at 30 seconds. Interrupted streams are reported rather than silently added to history or used to execute partial tool calls.
 
 ## Development and verification
 
@@ -632,6 +645,8 @@ node scripts/verify-router.mjs E:\RandomVibeCode\RodasRouter
 ~~~
 
 Current scope is text and function tools, including MCP, with automatic context compaction. There is no built-in browser, image attachment pipeline, or OS sandbox. No live paid upstream calls are part of the test suite.
+
+Use /protocol to choose the API protocol for the selected model and provider. Direct choices are /protocol responses, /protocol messages, /protocol chat-completions, /protocol gemini-interactions, and /protocol gemini. /protocol default removes the model override; /protocol status shows its source. Overrides persist in the provider's modelProtocols map, and model listings show each model's effective protocol. Switching protocols preserves the conversation. Resuming retains the saved conversation's protocol, and an explicit --protocol launch flag takes precedence for that invocation. The endpoint must support the chosen API.
 
 MIT licensed.
 

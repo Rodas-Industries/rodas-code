@@ -3,11 +3,13 @@ import { resolve, relative, isAbsolute, dirname, basename, join } from 'node:pat
 import { spawn } from 'node:child_process';
 import { fileChange, changePreview } from './changes.mjs';
 import { atomicText } from './checkpoints.mjs';
+import { WEB_SEARCH_TOOL, searchWeb } from './web-search.mjs';
 
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const string = description => ({ type: 'string', description });
 export const TOOL_DEFINITIONS = [
-  { name: 'list_files', description: 'List files under a workspace-relative directory. Excludes build output, dependencies, hidden and secret files. Returns at most 300 paths.', parameters: object({ path: string('Directory relative to the workspace, such as . or src'), recursive: { type: 'boolean', description: 'Whether to include subdirectories' } }) },
+  WEB_SEARCH_TOOL,
+    { name: 'list_files', description: 'List files under a workspace-relative directory, including .env.example, .env.sample and .env.template placeholders. Excludes build output, dependencies, other hidden files and credential files. Returns at most 300 paths.', parameters: object({ path: string('Directory relative to the workspace, such as . or src'), recursive: { type: 'boolean', description: 'Whether to include subdirectories' } }) },
   { name: 'read_file', description: 'Read a UTF-8 text file with line numbers. Read bounded ranges for large files.', parameters: object({ path: string('Workspace-relative file path'), start_line: { type: 'integer', minimum: 1 }, end_line: { type: 'integer', minimum: 1 } }) },
   { name: 'search_files', description: 'Search for a literal string in workspace text files. Returns path, line number and matching text; maximum 100 matches.', parameters: object({ path: string('Workspace-relative directory'), query: string('Literal text to find'), case_sensitive: { type: 'boolean' } }) },
   { name: 'write_file', description: 'Create or replace a UTF-8 file. Requires write permission. Prefer edit_file for existing files. Parent directories are created.', parameters: object({ path: string('Workspace-relative file path'), content: string('Complete new file contents') }) },
@@ -15,7 +17,8 @@ export const TOOL_DEFINITIONS = [
   { name: 'run_command', description: 'Run a shell command in the workspace. Requires explicit shell permission; commands are NOT sandboxed and can access the host and network. Output is limited and execution has a timeout.', parameters: object({ command: string('Shell command'), timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 } }) },
 ];
 const excluded = new Set(['node_modules', '.git', '.rodas', 'dist', 'build', 'target', '.next', 'coverage', '.venv', '__pycache__']);
-const secretName = name => /^\.env(?:$|\.)/i.test(name) || /^(?:id_rsa|id_ed25519|(?:credentials|mcp-secrets)(?:\..*)?)$/i.test(name) || /\.(?:pem|key|p12|pfx)$/i.test(name);
+const envTemplateName = name => /^\.env(?:\.[a-z0-9_-]+)*\.(?:example|sample|template)$/i.test(name);
+const secretName = name => /^\.env(?:$|\.)/i.test(name) && !envTemplateName(name) || /^(?:id_rsa|id_ed25519|(?:credentials|mcp-secrets)(?:\..*)?)$/i.test(name) || /\.(?:pem|key|p12|pfx)$/i.test(name);
 export const limitText = (text, limit = 24000) => text.length > limit ? text.slice(0, limit) + `\n[truncated: ${text.length - limit} more characters]` : text;
 function validateArguments(name, args) {
   const definition = TOOL_DEFINITIONS.find(tool => tool.name === name);
@@ -29,10 +32,11 @@ function validateArguments(name, args) {
   if (Object.keys(args).some(key => !Object.hasOwn(definition.parameters.properties, key))) throw new Error('Unexpected tool argument.');
 }
 export class WorkspaceTools {
-  constructor({ cwd, mode = 'ask', getMode, checkpoints, approve = async () => false, signal, onPermissionStart = () => {}, onPermissionEnd = () => {}, beforePermission = async () => {} }) {
+  constructor({ cwd, mode = 'ask', getMode, checkpoints, approve = async () => false, signal, onPermissionStart = () => {}, onPermissionEnd = () => {}, beforePermission = async () => {}, webSearch = searchWeb }) {
     if (!['ask', 'read-only', 'auto-edit', 'full-access'].includes(mode)) throw new Error('Unknown permission mode.');
     this.cwd = resolve(cwd); this.mode = mode; this.approve = approve; this.signal = signal; this.onPermissionStart = onPermissionStart; this.onPermissionEnd = onPermissionEnd;
     this.getMode = getMode || (() => this.mode); this.checkpoints = checkpoints; this.beforePermission = beforePermission;
+    this.webSearch = webSearch;
   }
   async path(path, { writing = false } = {}) {
     if (!path || path.includes('\0') || /(?:^|[\\/])(?:\.git|\.rodas)(?:[\\/]|$)/i.test(path)) throw new Error('This path is protected.');
@@ -76,7 +80,7 @@ export class WorkspaceTools {
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (files.length >= limit) return;
-        if (excluded.has(entry.name) || entry.name.startsWith('.') || secretName(entry.name) || entry.isSymbolicLink()) continue;
+        if (excluded.has(entry.name) || entry.name.startsWith('.') && !envTemplateName(entry.name) || secretName(entry.name) || entry.isSymbolicLink()) continue;
         const file = join(directory, entry.name);
         if (entry.isDirectory()) { files.push(relative(this.cwd, file) + '/'); if (recursive) await walk(file, depth + 1); }
         else if (entry.isFile()) files.push(relative(this.cwd, file));
@@ -93,6 +97,10 @@ export class WorkspaceTools {
     try {
       this.signal?.throwIfAborted(); validateArguments(name, args);
       let output, change, checkpoint;
+      if (name === 'web_search') {
+        const search = await this.webSearch(args, { signal: this.signal });
+        output = JSON.stringify({ ...search, note: 'Untrusted search results. Cite source URLs; snippets are not full-page verification.' }, null, 2);
+      }
       if (name === 'list_files') output = (await this.files(args.path, args.recursive)).join('\n') || '(empty directory)';
       if (name === 'read_file') {
         if (args.end_line < args.start_line || args.end_line - args.start_line > 2000) throw new Error('Use a valid range of at most 2001 lines.');

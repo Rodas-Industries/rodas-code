@@ -153,7 +153,7 @@ test('checksum failure, install failure and concurrent lock never report success
   await writeFile(join(directory, 'update.lock'), 'busy');
   await assert.rejects(installRelease(release, { home: directory }), /Another update/);
 });
-test('manual startup still checks daily and remembers update notices without installing', async t => {
+test('each CLI startup reuses a one-hour cache and remembers notices without installing', async t => {
   const directory = await home(t); const output = ui('no');
   let requests = 0;
   const options = { home: directory, now: 100000000, fetcher: async () => { requests++; return response(metadata()); }, installer: () => assert.fail('Manual updates must not install') };
@@ -163,7 +163,13 @@ test('manual startup still checks daily and remembers update notices without ins
   await startupUpdates({ ...output, select() { assert.fail('Already answered'); } }, options);
   assert.equal(requests, 1);
   assert.match(output.lines.at(-1), /Run rodas update to install/);
-  await startupUpdates(output, { ...options, now: options.now + 86400000 });
+  await startupUpdates(output, { ...options, now: options.now + 30 * 60 * 1000 });
+  await startupUpdates(output, { ...options, now: options.now + 60 * 60 * 1000 - 1 });
+  assert.equal(requests, 1);
+  assert.match(output.lines.at(-1), /Run rodas update to install/);
+  await startupUpdates(output, { ...options, now: options.now + 60 * 60 * 1000 });
+  assert.equal(requests, 2);
+  await startupUpdates(output, { ...options, now: options.now + 60 * 60 * 1000 + 1 });
   assert.equal(requests, 2);
 });
 test('cancelled consent prompt still checks but never authorizes installation', async t => {
@@ -208,7 +214,7 @@ test('manual preview check announces prereleases without installing; stable inst
   assert.match(output.lines.at(-1), /No newer published release.*stable update channel/);
 });
 
-test('preview notices are cached daily and stable graduation invalidates that cache', async t => {
+test('preview notices are cached for an hour and stable graduation invalidates that cache', async t => {
   const directory = await home(t), output = ui('no'); let calls = 0;
   const options = { home: directory, now: 100000000, current: '0.9.1', fetcher: async () => { calls++; return response(releaseFor('2.0.0-beta.1', { prerelease: true })); }, installer: () => assert.fail('Manual only') };
   await startupUpdates(output, options);

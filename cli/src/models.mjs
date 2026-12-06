@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { withCredentials, validateProfile, savedKeys, saveConfig, credentialCandidates, dataDir } from './config.mjs';
+import { withCredentials, validateProfile, savedKeys, saveConfig, credentialCandidates, dataDir, modelProtocol } from './config.mjs';
 import { discoverModels } from './providers.mjs';
 import { clean } from './ui.mjs';
 
@@ -36,7 +36,7 @@ export async function collectModels(config, { current, only, discover = discover
     const ids = new Map(models.map(model => [model.id, model]));
     if (profile.model && !ids.has(profile.model)) ids.set(profile.model, { id: profile.model, configured: true });
     for (const id of config.profiles[name].enabledModels || []) if (!ids.has(id)) ids.set(id, { id, configured: true });
-    return { error, provider: name, models: [...ids.values()].map(model => ({ ...model, ...(stale ? { stale: true } : {}), provider: name, providerLabel: profile.label || name, protocol: profile.protocol })) };
+    return { error, provider: name, models: [...ids.values()].map(model => ({ ...model, ...(stale ? { stale: true } : {}), provider: name, providerLabel: profile.label || name, protocol: modelProtocol(config.profiles[name], model.id) })) };
   }));
   const models = [], errors = [];
   signal?.throwIfAborted();
@@ -61,15 +61,21 @@ export async function manageModels(config, ui, { current, only, discover, refres
   ui.info('Saved ' + selected.length + ' visible models for ' + provider + '. Explicit /model provider/model-id remains available.');
 }
 export function modelTarget(config, value, current, models = []) {
+  const target = (name, model) => {
+    const saved = config.profiles[name];
+    const profile = { ...(current?.name === name ? current : withCredentials(config, name)), model, modelProtocols: saved.modelProtocols, protocol: modelProtocol(saved, model) };
+    validateProfile(profile);
+    return profile;
+  };
   const slash = value.indexOf('/');
   if (slash > 0 && Object.hasOwn(config.profiles, value.slice(0, slash))) {
     const name = value.slice(0, slash), model = value.slice(slash + 1);
     if (!model) throw new Error('Use provider/model-id.');
-    const profile = { ...(current?.name === name ? current : withCredentials(config, name)), model }; validateProfile(profile); return profile;
+    return target(name, model);
   }
   const matches = models.filter(model => model.id === value);
   if (matches.length > 1) throw new Error(`This model exists on multiple providers. Choose ${matches.map(model => `${model.provider}/${model.id}`).join(' or ')}.`);
-  return matches.length ? { ...(current?.name === matches[0].provider ? current : withCredentials(config, matches[0].provider)), model: value } : { ...current, model: value };
+  return target(matches.length ? matches[0].provider : current.name, value);
 }
 export async function showModels(config, ui, { current, only, json = false, select = false, discover, refresh = false, onCatalog = () => {} } = {}) {
   ui.startSpinner('Loading models from providers');

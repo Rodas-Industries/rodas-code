@@ -7,6 +7,7 @@ import { changePreview } from './changes.mjs';
 import { THEMES, markdown, panel, formatDuration, workSummary } from './presentation.mjs';
 import { TerminalScreen } from './screen.mjs';
 import { ownTerminalTitle } from './terminal-title.mjs';
+import { readClipboard } from './clipboard.mjs';
 
 export const clean = value => String(value).replace(/\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-_])/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 export class UI {
@@ -15,6 +16,7 @@ export class UI {
   }
   c(code, text) { const theme = THEMES[this.theme || 'aurora'] || THEMES.aurora; const selected = code === '36' ? theme.accent : code === '1;36' ? theme.bright : code === '2;36' ? theme.border : code; return this.color && this.theme !== 'plain' && selected ? `\x1b[${selected}m${text}\x1b[0m` : text; }
   format(text) { return markdown(clean(text), this); }
+  readClipboard() { return readClipboard(); }
   writeOutput(text) { if (this.screen?.active) this.screen.write(text); else this.output.write(text); }
   write(text) { if (this.taskInput) this.taskInput.write(text); else this.writeOutput(text); }
   line(text = '') { this.write(text + '\n'); }

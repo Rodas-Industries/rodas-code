@@ -1,4 +1,4 @@
-import { endpoint, headers, credentialCandidates } from './config.mjs';
+import { endpoint, headers, credentialCandidates, DEFAULT_MAX_RETRIES, validateMaxRetries } from './config.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { reasoningText } from './reasoning.mjs';
 import { reasoningSetting, messagesReasoning, reasoningMetadata, validateReasoningSelection } from './reasoning-config.mjs';
@@ -20,22 +20,25 @@ export async function checkedFetch(url, options, fetcher = fetch) {
   }
   return response;
 }
-export async function fetchWithRetry(url, options, fetcher = fetch, onRetry = () => {}, skipRetryStatuses = []) {
+export async function fetchWithRetry(url, options, fetcher = fetch, onRetry = () => {}, skipRetryStatuses = [], maxRetries = DEFAULT_MAX_RETRIES) {
+  validateMaxRetries(maxRetries);
   for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
     try {
       const response = await fetcher(url, { ...options, redirect: 'error' });
-      if (attempt >= 2 || skipRetryStatuses.includes(response.status) || ![408, 429, 500, 502, 503, 504].includes(response.status)) return checkedFetch(url, options, async () => response);
+      if (attempt >= maxRetries || skipRetryStatuses.includes(response.status) || ![408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529].includes(response.status)) return checkedFetch(url, options, async () => response);
       const retry = response.headers.get('retry-after');
       const seconds = retry === null ? NaN : Number(retry);
       const wait = Math.min(30000, Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : retry && Number.isFinite(Date.parse(retry)) ? Date.parse(retry) - Date.now() : 1000 * 2 ** attempt));
       await response.body?.cancel();
-      onRetry({ attempt: attempt + 1, delayMs: wait, status: response.status });
+      onRetry({ attempt: attempt + 1, maxRetries, delayMs: wait, status: response.status });
       await delay(wait, undefined, { signal: options.signal });
     } catch (error) {
-      if (attempt >= 2 || error instanceof ApiError || options.signal?.aborted || error.name === 'AbortError') throw error;
+      if (attempt >= maxRetries || error instanceof ApiError || options.signal?.aborted || error.name === 'AbortError') throw error;
       if (!(error instanceof TypeError)) throw error;
-      onRetry({ attempt: attempt + 1, delayMs: 1000 * 2 ** attempt });
-      await delay(1000 * 2 ** attempt, undefined, { signal: options.signal });
+      const wait = Math.min(30000, 1000 * 2 ** attempt);
+      onRetry({ attempt: attempt + 1, maxRetries, delayMs: wait });
+      await delay(wait, undefined, { signal: options.signal });
     }
   }
 }
@@ -44,7 +47,7 @@ export async function authenticatedFetch(profile, url, options, fetcher = fetch,
   for (let index = 0; index < candidates.length; index++) {
     const candidate = candidates[index], next = candidates[index + 1];
     try {
-      return await fetchWithRetry(url, { ...options, headers: headers(profile, candidate.key) }, fetcher, retry => onDiagnostics({ retry }), next ? [429] : []);
+      return await fetchWithRetry(url, { ...options, headers: headers(profile, candidate.key) }, fetcher, retry => onDiagnostics({ retry }), next ? [429] : [], profile.maxRetries ?? DEFAULT_MAX_RETRIES);
     } catch (error) {
       if (!next || ![401, 403, 429].includes(error.status) || options.signal?.aborted) throw error;
       onDiagnostics({ keyFallback: { from: candidate.name, to: next.name, status: error.status } });

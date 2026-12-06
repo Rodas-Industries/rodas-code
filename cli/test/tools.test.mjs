@@ -21,6 +21,33 @@ test('paths cannot escape the workspace, access secrets, or modify .git', async 
   }
   const result = await tools.execute('read_file', { path: '../outside', start_line: 1, end_line: 10 }); assert.match(result.text, /outside the workspace/);
 });
+test('environment templates support create, read, edit, list and search while real env files stay protected', async t => {
+  const cwd = await workspace(t), tools = new WorkspaceTools({ cwd, mode: 'auto-edit' });
+  for (const path of ['.env.example', '.env.sample', '.env.template', 'nested/.env.production.example']) {
+    assert.equal((await tools.execute('write_file', { path, content: 'API_KEY=your-key-here\n' })).isError, false, path);
+    assert.equal((await tools.execute('edit_file', { path, old_text: 'your-key-here', new_text: 'replace-me' })).isError, false);
+    assert.match((await tools.execute('read_file', { path, start_line: 1, end_line: 5 })).text, /replace-me/);
+  }
+  for (const path of ['.env', '.env.local', '.env.production', '.env.example.local', '.env.example.key']) {
+    await writeFile(join(cwd, path), 'API_KEY=private-fixture');
+    assert.equal((await tools.execute('read_file', { path, start_line: 1, end_line: 5 })).isError, true);
+    assert.equal((await tools.execute('write_file', { path, content: 'no' })).isError, true);
+  }
+  const listed = (await tools.execute('list_files', { path: '.', recursive: true })).text;
+  assert.match(listed, /[.]env[.]example/); assert.ok(!listed.includes('.env.local'));
+  const results = (await tools.execute('search_files', { path: '.', query: 'API_KEY=', case_sensitive: true })).text;
+  assert.match(results, /replace-me/); assert.ok(!results.includes('private-fixture'));
+  const denied = new WorkspaceTools({ cwd, mode: 'read-only' });
+  assert.equal((await denied.execute('write_file', { path: '.env.example', content: 'no' })).isError, true);
+});
+
+test('environment template paths cannot bypass secret protection through a directory symlink', async t => {
+  const cwd = await workspace(t); await mkdir(join(cwd, '.env.local'));
+  try { await symlink(join(cwd, '.env.local'), join(cwd, 'linked'), process.platform === 'win32' ? 'junction' : 'dir'); } catch (error) { if (error.code === 'EPERM') { t.skip('Symlink permissions unavailable'); return; } throw error; }
+  const tools = new WorkspaceTools({ cwd, mode: 'full-access' });
+  assert.match((await tools.execute('write_file', { path: 'linked/.env.example', content: 'no' })).text, /protected/);
+});
+
 test('directory symlinks cannot escape the workspace', async t => {
   const cwd = await workspace(t), outside = await workspace(t);
   try { await symlink(outside, join(cwd, 'link'), process.platform === 'win32' ? 'junction' : 'dir'); } catch (error) { if (error.code === 'EPERM') { t.skip('Symlink permissions unavailable'); return; } throw error; }

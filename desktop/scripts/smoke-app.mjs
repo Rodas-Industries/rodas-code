@@ -9,15 +9,25 @@ import { listenLoopback } from '../../cli/src/loopback.mjs';
 
 const root = process.env.RODAS_SMOKE_ROOT, output = process.env.RODAS_SMOKE_OUTPUT;
 console.log('Desktop smoke: fixture initialization.');
-let requests = 0, runtime, continueStream, finishStream;
+let requests = 0, runtime, continueStream, finishStream, rejectMessage = false;
 const errors = [];
 const server = createServer(async (req, res) => {
   let raw = ''; for await (const chunk of req) raw += chunk;
   if (req.url.endsWith('/models')) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ data: [{ id: 'preview-model' }, { id: 'second-model' }] })); return; }
   const payload = JSON.parse(raw);
+  if (rejectMessage) {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Fixture rejected this message.' } }));
+    return;
+  }
   assert.equal(payload.parallel_tool_calls, true);
   assert.match(payload.instructions, /Batching is an optimization, not a quota/);
   requests++;
+  assert.ok(payload.tools.some(tool => tool.name === 'web_search'));
+  if (requests > 3) {
+    assert.equal(payload.input.filter(item => item.role === 'user').length, 1);
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(answer('responses', { text: 'Continued from saved context.' }))); return;
+  }
   if (requests < 3) {
     const tool = requests === 1 ? { name: 'write_file', arguments: { path: 'hello.txt', content: 'Built with Rodas Desktop.\n' } } : { name: 'ask_user', arguments: { question: 'Which color should the accent use?', options: ['Mint', 'Blue'] } };
     const data = answer('responses', { tool });
@@ -132,6 +142,17 @@ try {
   await window.webContents.executeJavaScript('[...document.querySelectorAll(".reasoning-options button")].find(b => b.querySelector("strong").textContent === "High").click()');
   await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".reasoning-dropdown") && document.querySelector(".reasoning-button").textContent.includes("High")'));
   assert.equal(backend.view().reasoning.effort, 'high');
+  await window.webContents.executeJavaScript('document.querySelectorAll(".reasoning-button")[1].click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".reasoning-options")?.getAttribute("aria-label") === "API protocol"'));
+  await window.webContents.executeJavaScript('[...document.querySelectorAll(".reasoning-options button")].find(b => b.querySelector("strong").textContent === "messages").click()');
+  await waitFor(() => backend.session.protocol === 'messages');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".reasoning-dropdown")'));
+  assert.equal(backend.config.profiles.preview.modelProtocols['second-model'], 'messages');
+  await window.webContents.executeJavaScript('document.querySelectorAll(".reasoning-button")[1].click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".reasoning-options")?.getAttribute("aria-label") === "API protocol"'));
+  await window.webContents.executeJavaScript('[...document.querySelectorAll(".reasoning-options button")].find(b => b.querySelector("strong").textContent === "Provider default").click()');
+  await waitFor(() => backend.session.protocol === 'responses');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".reasoning-dropdown")'));
   assert.equal(backend.session.id, id); assert.equal(backend.session.history.at(-1).text, savedText);
   await window.webContents.executeJavaScript('document.querySelector(".reasoning-button").click()');
   await waitFor(() => window.webContents.executeJavaScript('document.activeElement?.getAttribute("aria-selected") === "true"'));
@@ -160,8 +181,57 @@ try {
   await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".conversation-row").length === 1 && !!document.querySelector(".welcome")'));
   assert.equal(backend.index.some(item => item.id === temporary), false);
   await invoke('openSession', { id }); assert.equal(backend.session.history.at(-1).text, savedText);
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".conversation-row.selected") && !document.querySelector(".welcome")'));
+  const slash = async text => {
+    await window.webContents.executeJavaScript('document.querySelector(".composer textarea").focus()');
+    await window.webContents.insertText(text);
+    await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".composer textarea").value === ' + JSON.stringify(text)));
+    window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' }); window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+  };
+  await slash('/skills');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".skill-row").length >= 50'));
+  await window.webContents.executeJavaScript('document.querySelector(".skills-toolbar input").focus()');
+  await window.webContents.insertText('javascript');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".skill-row").length === 1'));
+  await window.webContents.executeJavaScript('document.querySelector(".skill-row .primary-button").click()');
+  await waitFor(() => backend.session.skills?.includes('javascript'));
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".skill-active") && !!document.querySelector(".active-skills")'));
+  await window.webContents.executeJavaScript('document.querySelector(".skill-row .skill-actions button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".skill-detail pre")?.textContent.includes("Confirm the runtime")'));
+  await writeFile(join(output, 'desktop-smoke-skills.png'), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript('document.querySelector(".modal header .icon-button").click()');
+  await slash('/skills off javascript');
+  await waitFor(() => !backend.session.skills?.includes('javascript'));
+  await window.webContents.executeJavaScript('document.querySelector(".modal header .icon-button").click()');
+  await slash('/config set maxRetries 2');
+  await waitFor(() => window.webContents.executeJavaScript('document.querySelector(".retry-form input")?.value === "2"'));
+  assert.equal(backend.config.profiles.preview.maxRetries, 2);
+  await window.webContents.executeJavaScript('document.querySelector(".retry-form .secondary-button").click()');
+  await waitFor(() => backend.config.profiles.preview.maxRetries === undefined);
+  await writeFile(join(output, 'desktop-smoke-config.png'), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript('document.querySelector(".modal header .icon-button").click()');
+  await slash('/status'); await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".session-status")'));
+  await window.webContents.executeJavaScript('document.querySelector(".modal header .icon-button").click()');
+  await slash('/resume'); await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".resume-list button").length === 1'));
+  await window.webContents.executeJavaScript('document.querySelector(".resume-list button").click()');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".modal")'));
+  assert.equal(requests, 3);
+  await slash('/retry'); await waitFor(() => requests === 4 && backend.status === 'complete');
+  await slash('/continue'); await waitFor(() => requests === 5 && backend.status === 'complete');
+  assert.equal(backend.session.history.filter(item => item.role === 'user').length, 1);
+  assert.equal(backend.session.history.filter(item => item.role === 'tool').length, 3);
+  assert.equal(backend.session.history.at(-1).text, 'Continued from saved context.');
+  rejectMessage = true;
+  await invoke('send', { text: 'Remove this rejected message.' });
+  await waitFor(() => backend.status === 'error');
+  await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".failed-message-delete")'));
+  await writeFile(join(output, 'desktop-smoke-failed-message.png'), (await window.webContents.capturePage()).toPNG());
+  await window.webContents.executeJavaScript('document.querySelector(".failed-message-delete").click()');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".failed-message-delete") && !document.querySelector(".error-banner")'));
+  assert.equal(backend.session.history.at(-1).text, 'Continued from saved context.');
+  assert.equal(backend.session.id, id);
   assert.deepEqual(errors, []);
-  console.log('Desktop UI smoke passed: secure renderer, project, Plan/Edit, live daemon, detach/reconnect, batched tools, approval, questions, file diff, full response, stable streaming scroll, jump to latest, grouped response, saved model attribution, model dropdown, keyboard navigation, persisted reasoning, compact layout, settings, deletion confirmation and sidebar deletion.');
+  console.log('Desktop UI smoke passed: secure renderer, project, Plan/Edit, daemon reconnect, batched tools, approval, questions, file diff, full response, scroll, model attribution, dropdowns, reasoning, compact layout, settings, deletion, skill search/preview/activation/deactivation, retry configuration, status, resume, /retry and /continue.');
   await backend.close(); await daemon.manageDaemon('stop');
   server.closeAllConnections(); server.close(); app.exit(0);
 } catch (error) {

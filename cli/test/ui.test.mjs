@@ -252,7 +252,7 @@ test('resume does not drop older exchanges or truncate long user and assistant m
   assert.ok(text.indexOf('Saved turn 0\n') < text.indexOf('Saved turn 39\n'));
 });
 
-test('completed answers print in full once while intermediate responses stay compact and drafts survive', async t => {
+test('completed answers and intermediate messages remain in full while tool details stay compact and drafts survive', async t => {
   const term = terminal(t, { columns: 28, rows: 10 }), controller = new AbortController();
   const task = term.ui.startTaskInput({ controller, onSubmit() {} });
   term.input.write('unfinished draft');
@@ -265,15 +265,37 @@ test('completed answers print in full once while intermediate responses stay com
   task.flushSummary(); task.flushSummary(); task.close();
   const completed = clean(term.text().slice(start));
   assert.ok(completed.includes(answer)); assert.equal(completed.split(answer).length - 1, 1);
-  assert.ok(!completed.includes('Hidden intermediate detail')); assert.equal(term.ui.draft, 'unfinished draft');
+  assert.ok(clean(term.text()).includes('Hidden intermediate detail')); assert.equal(term.ui.draft, 'unfinished draft');
   const prompt = term.ui.prompt(); term.key('return'); assert.equal(await prompt, 'unfinished draft');
 });
+test('tool batches cannot evict model messages from the conversation or duplicate them on later rounds', async t => {
+  const term = terminal(t), session = { id: 'tool-commentary', model: 'fixture', profile: 'router', history: [] };
+  term.ui.setTranscript(() => session); term.ui.startScreen();
+  const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
+  term.input.write('keep my draft');
+  term.ui.beginResponse(); term.ui.modelText('I will inspect the files first.'); term.ui.finishResponse();
+  for (let index = 0; index < 12; index++) {
+    term.ui.finishResponse(); term.ui.tool('read_file', 'file-' + index); term.ui.result(true, 'Read source');
+    await paint(); term.ui.screen.draw();
+    assert.ok(clean(term.ui.screen.text).includes('I will inspect the files first.'));
+  }
+  const frame = JSON.parse(term.ui.screen.frame)[1].map(clean).join('\n');
+  assert.ok(frame.includes('I will inspect the files first.'), frame);
+  term.ui.beginResponse(); term.ui.modelText('Now I will check the implementation.'); term.ui.finishResponse();
+  term.ui.beginResponse(); term.ui.modelText('Finished.'); task.flushSummary(); task.flushSummary();
+  const saved = clean(term.ui.screen.text);
+  for (const text of ['I will inspect the files first.', 'Now I will check the implementation.', 'Finished.']) assert.equal(saved.split(text).length - 1, 1);
+  assert.equal(task.controls.value(), 'keep my draft');
+  assert.ok(!task.cards.some(card => card.title === 'Response'));
+  task.close(); term.ui.closeScreen();
+});
+
 test('response captions show the selected model and provider without duplicating the Rodas heading', async t => {
   const term = terminal(t), session = { id: 'caption', model: 'gemini-selected', profile: 'google', history: [] };
   term.ui.setTranscript(() => session); term.ui.startScreen();
   const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
   term.ui.line('  ◆ Rodas'); term.ui.beginResponse(); term.ui.modelText('Hello! What can I help you with today?'); await paint();
-  const live = clean(term.ui.screen.prompt.lines.join('\n'));
+  const live = clean([...term.ui.screen.prompt.leading, ...term.ui.screen.prompt.lines].join('\n'));
   assert.match(live, /gemini-selected · google/); assert.ok(!live.includes('◆ Rodas'));
   task.flushSummary(); task.close(); await paint();
   const completed = clean(term.ui.screen.text);
@@ -288,9 +310,9 @@ test('Tab never queues slash commands even when suggestions are exhausted or dis
   const term = terminal(t), submitted = [], controller = new AbortController();
   term.ui.runningComplete = line => commandCompletions(line, { running: true });
   const task = term.ui.startTaskInput({ controller, onSubmit: (text, timing) => submitted.push([text, timing]) });
-  term.input.write('/sta\t\t'); assert.equal(task.controls.value(), '/status '); assert.equal(submitted.length, 0);
+  term.input.write('/sta'); term.key('tab'); term.key('tab'); assert.equal(task.controls.value(), '/status '); assert.equal(submitted.length, 0);
   term.input.write('\r'); assert.deepEqual(submitted, [['/status ', 'steer']]);
-  term.input.write('/model beta/shared\t'); assert.equal(submitted.length, 1); assert.equal(task.controls.value(), '/model beta/shared');
+  term.input.write('/model beta/shared'); term.key('tab'); assert.equal(submitted.length, 1); assert.equal(task.controls.value(), '/model beta/shared');
   term.input.write('\x03/unknown\t'); assert.equal(submitted.length, 1); assert.equal(task.controls.value(), '/unknown');
   term.input.write('\x03ordinary follow-up\t'); assert.deepEqual(submitted.at(-1), ['ordinary follow-up', 'after']);
   task.close();
@@ -337,8 +359,8 @@ test('running Tab completes commands and rejected commands preserve the draft', 
   const term = terminal(t), controller = new AbortController(), submitted = [];
   term.ui.runningComplete = line => commandCompletions(line, { running: true });
   const task = term.ui.startTaskInput({ controller, onSubmit: (text, timing) => { submitted.push([text, timing]); return !text.startsWith('/model'); } });
-  term.input.write('/sta\t'); assert.equal(task.controls.value(), '/status ');
-  term.input.write('\r/model beta/shared\r'); assert.equal(task.controls.value(), '/model beta/shared');
+  term.input.write('/sta'); term.key('tab'); assert.equal(task.controls.value(), '/status ');
+  term.key('return'); term.input.write('/model beta/shared'); term.key('return'); assert.equal(task.controls.value(), '/model beta/shared');
   assert.deepEqual(submitted.map(([text, timing]) => [text.trim(), timing]), [['/status', 'steer'], ['/model beta/shared', 'steer']]);
   task.close();
 });
@@ -347,8 +369,8 @@ test('running composer uses Enter to steer and Tab to schedule while streaming o
   const term = terminal(t), controller = new AbortController(), session = {}, queue = new MessageQueue(() => session);
   const task = term.ui.startTaskInput({ controller, messages: () => queue.items, onSubmit: (text, timing) => queue.enqueue(text, timing) });
   term.input.write('please change this'); term.ui.write('Streaming first'); term.ui.write(' second');
-  term.input.write(' now\r');
-  term.input.write('do this afterward\t');
+  term.input.write(' now'); term.key('return');
+  term.input.write('do this afterward'); term.key('tab');
   await paint();
   assert.deepEqual(queue.items.map(item => [item.text, item.timing]), [['please change this now', 'steer'], ['do this afterward', 'after']]);
   assert.match(clean(term.text()), /Next tool boundary/); assert.match(clean(term.text()), /After task/);
@@ -371,6 +393,48 @@ test('running Escape cancels, Ctrl+C clears only the draft, and permission promp
   assert.equal(controller.signal.aborted, true); task.close(); term.ui.taskInput = undefined; restore();
   assert.equal(term.ui.draft, 'keep draft'); assert.equal(term.input.listenerCount('data'), 0);
 });
+test('Ctrl+V inserts clipboard content into the running draft without steering or queueing', async t => {
+  const term = terminal(t), sent = [], controller = new AbortController();
+  let resolveClipboard, reads = 0;
+  term.ui.readClipboard = () => { reads++; return new Promise(resolve => { resolveClipboard = resolve; }); };
+  const task = term.ui.startTaskInput({ controller, onSubmit: (text, timing) => sent.push({ text, timing }) });
+  term.input.write('before '); term.input.write('\x16'); await paint();
+  term.key('return'); term.key('tab'); term.input.write('\x16');
+  assert.equal(reads, 1); assert.deepEqual(sent, []);
+  resolveClipboard('first\r\n\tsecond\rthird\n'); await paint(); await paint();
+  assert.equal(task.controls.value(), 'before first\n\tsecond\nthird\n'); assert.deepEqual(sent, []);
+  term.key('tab'); assert.deepEqual(sent, [{ text: 'before first\n\tsecond\nthird\n', timing: 'after' }]);
+  task.close();
+});
+
+test('Ctrl+V failure and delayed clipboard completion cannot corrupt or submit another prompt', async t => {
+  const term = terminal(t); let resolveClipboard;
+  term.ui.readClipboard = () => new Promise(resolve => { resolveClipboard = resolve; });
+  const first = term.ui.prompt(); term.input.write('\x16'); await paint(); term.key('d', { ctrl: true });
+  assert.equal(await first, null);
+  const second = term.ui.prompt(); term.type('new draft'); resolveClipboard('stale\n\t'); await paint();
+  term.key('return'); assert.equal(await second, 'new draft');
+  term.ui.readClipboard = async () => { throw new Error('Clipboard unavailable'); };
+  const third = term.ui.prompt(); term.type('preserved'); term.input.write('\x16'); await paint(); await paint();
+  term.key('return'); assert.equal(await third, 'preserved');
+});
+
+test('unmarked multiline paste keeps tabs and slash commands in the draft until a separate submit', async t => {
+  const term = terminal(t), sent = [];
+  const task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit: (text, timing) => sent.push({ text, timing }) });
+  term.input.write('first\r\n\t/exit\nlast\n'); await paint();
+  assert.deepEqual(sent, []); assert.equal(task.controls.value(), 'first\n\t/exit\nlast\n');
+  term.key('return'); assert.deepEqual(sent, [{ text: 'first\n\t/exit\nlast\n', timing: 'steer' }]); task.close();
+});
+
+test('fragmented bracketed paste preserves CRLF without treating embedded Ctrl+V as a clipboard request', async t => {
+  const term = terminal(t); let reads = 0; term.ui.readClipboard = async () => { reads++; return 'wrong'; };
+  const prompt = term.ui.prompt();
+  for (const part of ['\x1b[20', '0~one\r', '\n\ttwo\x16', '\x1b[201~']) term.input.write(part);
+  await paint(); assert.equal(reads, 0);
+  term.key('return'); assert.equal(await prompt, 'one\n\ttwo');
+});
+
 test('running bracketed paste never schedules or submits messages until an explicit key', async t => {
   const term = terminal(t), controller = new AbortController(), queued = [];
   const task = term.ui.startTaskInput({ controller, onSubmit: (text, timing) => queued.push({ text, timing }) });
@@ -489,7 +553,7 @@ for (const sequence of ['\x1b[127;5u', '\x1b[8;5u', '\x1b[27;5;8~', '\x1b[27;5;1
     term.input.write('keep remove');
 
     for (const byte of sequence) { term.input.write(byte); await paint(); }
-    term.input.write('word\r'); assert.equal(await pending, 'keep word');
+    term.input.write('word'); term.key('return'); assert.equal(await pending, 'keep word');
   });
 }
 test('plain DEL Backspace deletes one character in the composer', async t => {
@@ -513,11 +577,11 @@ test('legacy Ctrl+End remains navigation rather than being mistaken for Backspac
 });
 test('terminal ownership stays raw through questions, menus, cancellation, and idle work', async t => {
   const term = terminal(t), restore = term.ui.enterTerminal();
-  let pending = term.ui.question('Name: '); term.input.write('example\r'); assert.equal(await pending, 'example');
+  let pending = term.ui.question('Name: '); term.input.write('example'); term.key('return'); assert.equal(await pending, 'example');
   assert.equal(term.input.isRaw, true); await paint(); assert.equal(term.input.isRaw, true);
   pending = term.ui.select('Choose', [{ value: 'one' }]); term.input.write('\x03'); assert.equal(await pending, null); assert.equal(term.input.isRaw, true);
   const controller = new AbortController(), stop = term.ui.watchCancel(controller); term.input.write('\x03'); await paint(); assert.equal(controller.signal.aborted, false); term.key('escape'); assert.equal(controller.signal.aborted, true); stop(); assert.equal(term.input.isRaw, true);
-  pending = term.ui.prompt(); term.input.write('good\r'); assert.equal(await pending, 'good'); restore();
+  pending = term.ui.prompt(); term.input.write('good'); term.key('return'); assert.equal(await pending, 'good'); restore();
   assert.equal(term.input.listenerCount('data'), 0);
 });
 test('secret prompts cancel a nonempty value and never expose secrets or use history', async t => {

@@ -21,7 +21,7 @@ export class TerminalScreen {
   clear() { this.lines = []; this.partial = ''; this.offset = 0; this.anchorEnd = undefined; this.activityLineIndex = undefined; this.cache = undefined; this.frame = undefined; this.schedule(); }
   setPrompt(prompt) { this.prompt = prompt; this.schedule(); }
   scrollBy(rows) {
-    const content = this.wrapped(Math.max(1, (this.output.columns || 80) - 1));
+    const content = this.content(Math.max(1, (this.output.columns || 80) - 1));
     const available = Math.max(1, this.height - Math.min(this.prompt?.lines.length || 0, this.height));
     this.maxOffset = Math.max(0, content.length - available);
     const current = this.anchorEnd === undefined ? this.offset : content.length - this.anchorEnd;
@@ -30,6 +30,7 @@ export class TerminalScreen {
     this.schedule();
   }
   schedule() { if (this.active && !this.scheduled) this.scheduled = setImmediate(() => { this.scheduled = undefined; this.draw(); }); }
+  content(columns) { return [...this.wrapped(columns), ...(this.prompt?.leading || []).map(line => clip(line, columns))]; }
   wrapped(columns) {
     if (this.cache?.columns === columns) return this.cache.lines;
     const lines = []; let activityRow;
@@ -45,7 +46,7 @@ export class TerminalScreen {
     const header = (this.ui.screenHeader?.() || ['RODAS']).slice(0, this.headerHeight).map(line => clip(line, columns));
     while (header.length < this.headerHeight) header.push('');
     const prompt = this.prompt, promptLines = (prompt?.lines || []).map(line => clip(line, columns)).slice(0, this.height);
-    const available = Math.max(0, this.height - promptLines.length), content = this.wrapped(columns);
+    const available = Math.max(0, this.height - promptLines.length), content = this.content(columns);
     this.maxOffset = Math.max(0, content.length - Math.max(1, available));
     this.offset = Math.max(0, Math.min(this.anchorEnd === undefined ? this.offset : content.length - this.anchorEnd, this.maxOffset));
     this.anchorEnd = this.offset ? content.length - this.offset : undefined;
@@ -86,6 +87,6 @@ function wrapStyled(text, columns) {
 
 export class ScreenRegion {
   constructor(screen) { this.screen = screen; }
-  draw(lines, cursor) { this.screen.setPrompt({ lines, cursor }); }
+  draw(lines, cursor, leading = 0) { this.screen.setPrompt({ lines: lines.slice(leading), leading: lines.slice(0, leading), cursor: cursor && { ...cursor, row: cursor.row - leading } }); }
   clear() { this.screen.setPrompt(undefined); }
 }

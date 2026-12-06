@@ -1,6 +1,6 @@
 # Rodas Desktop preview
 
-An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.6 and are attached to the same GitHub release. Desktop is an early preview.
+An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.7 and are attached to the same GitHub release. Desktop is an early preview.
 
 ## Development
 
@@ -20,6 +20,16 @@ Provider configuration and conversations use the existing ~/.rodas directory, or
 The Settings model visibility checklist controls which discovered models appear in the picker. With a checklist enabled, newly discovered models remain hidden until selected. Refresh in Settings to see and choose the new models. The regular model picker uses the engine's 10-minute discovery cache and offers an explicit refresh.
 
 ## Interaction
+
+### Skills and request recovery in 0.9.7
+
+The built-in web_search tool is available across all model protocols and in Plan mode. It returns public source links and snippets using DuckDuckGo without setup, or Brave Search when BRAVE_SEARCH_API_KEY is set in the app/daemon environment. Search services can rate limit or require verification; errors are shown instead of fabricated results. Search results do not override user instructions. Start a fresh daemon after changing its search-key environment; finish active tasks before restarting it.
+
+Run /skills to browse 50 bundled workflows, search by name or purpose, preview instructions, activate or deactivate a skill, or import a local folder containing SKILL.md. Active skills appear above the composer and persist with the conversation. /skills use javascript and /skills off javascript also work directly. Workspace and user skills keep precedence over bundled skills. Agent-requested activation is automatic with full access; otherwise a confirmation appears before activation. Declining keeps the skill inactive. Skills never grant additional shell or file permissions.
+
+/continue and /retry resume the current saved context without adding a duplicate user message or repeating completed tools. They refuse to start a second turn while work is running. /stop cancels the current turn. /resume opens saved conversations for the current project. /status, /usage, /context, and /queue show conversation details, and /thinking toggles the thinking preview.
+
+/config opens provider retry settings. /config set maxRetries 8 sets eight retries for the selected provider; use 0 to disable or default to reset to five. Settings apply to the next turn. Temporary network failures, rate limits, overloaded servers, and gateway errors retry with bounded backoff, respecting Retry-After up to 30 seconds. Authentication and request validation errors fail immediately, although an available alternate API key may still be tried. Accepted or partially streamed responses are not automatically replayed; use /retry to continue from saved context after a stream failure.
 
 | Shortcut | Action |
 | --- | --- |
@@ -62,3 +72,7 @@ Tests use isolated configuration and local mock providers. Smoke tests open the 
 pack creates an unpacked application. dist creates an unsigned Windows NSIS installer in release/; Windows may show a SmartScreen warning until releases are signed. smoke:packaged tests the unpacked Windows application, its bundled engine, and a task surviving termination and reattachment. The manual Build desktop preview GitHub workflow uploads installer artifacts without publishing a release or changing the CLI version. The release workflow attaches the CLI and installer to the same GitHub release only after both pass their checks. Desktop auto-updates and signed releases are future work.
 
 The renderer has no Node integration or network access, a sandboxed preload, a restrictive CSP, and a small validated IPC API. Credentials and daemon authentication stay in the main process. Raw HTML and remote images in model Markdown are not rendered. Navigation and new browser windows are blocked.
+
+The composer API protocol dropdown and /protocol command save a protocol per model and provider, shared with CLI. Choose Provider default to remove an override. Protocol changes wait until the current turn finishes and preserve conversation history. Model selection displays each model's effective API protocol.
+
+After a provider error, unanswered user messages at the end of the conversation show Remove failed message. Removal persists when reopening the conversation. Earlier answered messages, archived history, and tool results stay intact. Messages with a partial assistant response are kept so completed work remains represented. Removal is unavailable while a task is active.
