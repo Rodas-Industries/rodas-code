@@ -6,6 +6,13 @@ import { isGemini, geminiEndpoint, buildGeminiRequest, normalizeGemini, normaliz
 
 
 const responsesCompatibility = new WeakMap();
+export function retryDelay(value, attempt, now = Date.now()) {
+  const fallback = Math.min(30000, 1000 * 2 ** attempt);
+  if (value == null || value.trim() === '') return fallback;
+  const seconds = Number(value);
+  const supplied = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(value) - now;
+  return Number.isFinite(supplied) && supplied > 1000 ? Math.min(30000, supplied) : fallback;
+}
 
 export class ApiError extends Error {
   constructor(message, status, requestId) { super(message); this.status = status; this.requestId = requestId; }
@@ -16,29 +23,29 @@ export async function checkedFetch(url, options, fetcher = fetch) {
     const body = (await response.text()).slice(0, 6000);
     let message; try { const json = JSON.parse(body); message = json.error?.message || json.message; } catch {}
     const requestId = response.headers.get('x-rodas-request-id') || response.headers.get('x-request-id');
-    throw new ApiError(`HTTP ${response.status}: ${message || body || response.statusText}${requestId ? ` (request ${requestId})` : ''}`, response.status, requestId);
+    const error = new ApiError(`HTTP ${response.status}: ${message || body || response.statusText}${requestId ? ` (request ${requestId})` : ''}`, response.status, requestId);
+    error.retryAfter = response.headers.get('retry-after');
+    throw error;
   }
   return response;
 }
-export async function fetchWithRetry(url, options, fetcher = fetch, onRetry = () => {}, skipRetryStatuses = [], maxRetries = DEFAULT_MAX_RETRIES) {
+export async function fetchWithRetry(url, options, fetcher = fetch, onRetry = () => {}, skipRetryStatuses = [], maxRetries = DEFAULT_MAX_RETRIES, waitForRetry = delay) {
   validateMaxRetries(maxRetries);
   for (let attempt = 0; ; attempt++) {
     options.signal?.throwIfAborted();
     try {
       const response = await fetcher(url, { ...options, redirect: 'error' });
-      if (attempt >= maxRetries || skipRetryStatuses.includes(response.status) || ![408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529].includes(response.status)) return checkedFetch(url, options, async () => response);
+      if (response.ok || attempt >= maxRetries || skipRetryStatuses.includes(response.status)) return checkedFetch(url, options, async () => response);
       const retry = response.headers.get('retry-after');
-      const seconds = retry === null ? NaN : Number(retry);
-      const wait = Math.min(30000, Math.max(0, Number.isFinite(seconds) ? seconds * 1000 : retry && Number.isFinite(Date.parse(retry)) ? Date.parse(retry) - Date.now() : 1000 * 2 ** attempt));
+      const wait = retryDelay(retry, attempt);
       await response.body?.cancel();
       onRetry({ attempt: attempt + 1, maxRetries, delayMs: wait, status: response.status });
-      await delay(wait, undefined, { signal: options.signal });
+      await waitForRetry(wait, undefined, { signal: options.signal });
     } catch (error) {
       if (attempt >= maxRetries || error instanceof ApiError || options.signal?.aborted || error.name === 'AbortError') throw error;
-      if (!(error instanceof TypeError)) throw error;
-      const wait = Math.min(30000, 1000 * 2 ** attempt);
+        const wait = Math.min(30000, 1000 * 2 ** attempt);
       onRetry({ attempt: attempt + 1, maxRetries, delayMs: wait });
-      await delay(wait, undefined, { signal: options.signal });
+      await waitForRetry(wait, undefined, { signal: options.signal });
     }
   }
 }
@@ -112,7 +119,24 @@ export function normalize(protocol, data, usage) {
   const message = choice.message;
   return { text: message.content || message.refusal || '', native: message, calls: (message.tool_calls || []).map(b => ({ id: b.id, name: b.function.name, arguments: parsedArguments(b.function.arguments, b.function.name) })), usage: usage || data.usage, truncated: choice.finish_reason === 'length' };
 }
-export async function complete({ profile, history, tools = [], system, signal, onText = () => {}, onThinking = () => {}, onActivity = () => {}, onDiagnostics = () => {}, fetcher = fetch }) {
+export async function complete(options) {
+  const maxRetries = options.profile.maxRetries ?? DEFAULT_MAX_RETRIES;
+  validateMaxRetries(maxRetries);
+  for (let attempt = 0; ; attempt++) {
+    options.signal?.throwIfAborted();
+    try {
+      const result = await completeAttempt({ ...options, profile: { ...options.profile, maxRetries: 0 } });
+      if (result.truncated) throw new Error('Model output reached its token limit. Increase maxTokens if retries cannot complete the response.');
+      return result;
+    } catch (error) {
+      if (options.signal?.aborted || attempt >= maxRetries) throw error;
+      const delayMs = retryDelay(error.retryAfter, attempt);
+      options.onDiagnostics?.({ resetOutput: true, retry: { attempt: attempt + 1, maxRetries, delayMs, status: error.status } });
+      await (options.waitForRetry || delay)(delayMs, undefined, { signal: options.signal });
+    }
+  }
+}
+async function completeAttempt({ profile, history, tools = [], system, signal, onText = () => {}, onThinking = () => {}, onActivity = () => {}, onDiagnostics = () => {}, fetcher = fetch }) {
   let phase, thinkingSeen = false;
   const activity = next => { if (phase !== next) { phase = next; onActivity(next); } };
   const thought = text => { activity('Thinking'); if (typeof text === 'string' && text) { thinkingSeen = true; onThinking(text); } };

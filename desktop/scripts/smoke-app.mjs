@@ -222,6 +222,7 @@ try {
   assert.equal(backend.session.history.filter(item => item.role === 'tool').length, 3);
   assert.equal(backend.session.history.at(-1).text, 'Continued from saved context.');
   rejectMessage = true;
+  await invoke('configure', { key: 'maxRetries', value: 0 });
   await invoke('send', { text: 'Remove this rejected message.' });
   await waitFor(() => backend.status === 'error');
   await waitFor(() => window.webContents.executeJavaScript('!!document.querySelector(".failed-message-delete")'));
@@ -241,6 +242,10 @@ try {
   await window.webContents.executeJavaScript('document.querySelector(".send-button").click()');
   await waitFor(() => backend.status === 'complete' && backend.session.chatOnly);
   await waitFor(() => window.webContents.executeJavaScript('document.querySelectorAll(".conversation-row").length === 1'));
+  backend.update = { status: 'available', current: config.VERSION, available: { version: '0.9.10' } }; backend.changed();
+  await waitFor(() => window.webContents.executeJavaScript('Array.from(document.querySelectorAll(".modal h2")).some(node => node.textContent === "Rodas Desktop update available")'));
+  await window.webContents.executeJavaScript('Array.from(document.querySelectorAll(".modal button")).find(node => node.textContent === "Later").click()');
+  await waitFor(() => window.webContents.executeJavaScript('!document.querySelector(".modal")'));
   assert.deepEqual(errors, []);
   console.log('Desktop UI smoke passed: secure renderer, project, Plan/Edit, daemon reconnect, batched tools, approval, questions, file diff, full response, scroll, model attribution, dropdowns, reasoning, compact layout, settings, deletion, skill search/preview/activation/deactivation, retry configuration, status, resume, /retry and /continue.');
   await backend.close(); await daemon.manageDaemon('stop');

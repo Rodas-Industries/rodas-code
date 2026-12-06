@@ -52,7 +52,7 @@ for (const protocol of protocols) test(protocol + ': saved keys fail over before
   const result = await complete({ profile, history: [], system: '', fetcher: async (_, options) => { keys.push(options.headers['x-goog-api-key']); return keys.length === 1 ? Response.json({ error: { message: 'Expired key' } }, { status: 401 }) : Response.json(answer(protocol)); } });
   assert.equal(result.text, 'Done ✓'); assert.deepEqual(keys, ['fixture-one', 'fixture-two']);
   let calls = 0;
-  await assert.rejects(complete({ profile, history: [], system: '', fetcher: async () => { calls++; return new Response('data: {}\n\n', { headers: { 'content-type': 'text/event-stream' } }); } }), /before completion/); assert.equal(calls, 1);
+  await assert.rejects(complete({ profile: { ...profile, maxRetries: 0 }, history: [], system: '', fetcher: async () => { calls++; return new Response('data: {}\n\n', { headers: { 'content-type': 'text/event-stream' } }); } }), /before completion/); assert.equal(calls, 1);
 });
 test('Gemini endpoints preserve custom paths and encode model IDs without injecting URL queries', () => {
   for (const base of ['https://fixture.invalid', 'https://fixture.invalid/v1beta/', 'https://fixture.invalid/v1beta/models', 'https://fixture.invalid/v1beta/interactions', 'https://fixture.invalid/v1beta/models/previous:generateContent', 'https://fixture.invalid/v1beta/models/previous:streamGenerateContent']) assert.equal(geminiEndpoint(base, 'models'), 'https://fixture.invalid/v1beta/models');
@@ -101,12 +101,12 @@ test('Interactions streaming assembles signed thoughts and parallel function arg
   assert.equal(result.native[0].signature, 'opaque'); assert.deepEqual(result.calls.map(call => [call.id, call.arguments.path]), [['a', 'a'], ['b', 'b']]); assert.deepEqual(tokenUsage(result.usage, 'gemini-interactions'), { input: 10, output: 7 });
 });
 for (const protocol of protocols) test(protocol + ': incomplete and blocked generations never become executable tool calls', async () => {
-  const result = await complete({ profile: profileFor(protocol), history: [], system: '', fetcher: async () => Response.json(answer(protocol, { truncated: true, tool: { name: 'write_file', arguments: { path: 'bad', content: 'bad' } } })) }); assert.equal(result.truncated, true);
+  await assert.rejects(complete({ profile: { ...profileFor(protocol), maxRetries: 0 }, history: [], system: '', fetcher: async () => Response.json(answer(protocol, { truncated: true, tool: { name: 'write_file', arguments: { path: 'bad', content: 'bad' } } })) }), /token limit/);
   const blocked = protocol === 'gemini' ? { promptFeedback: { blockReason: 'SAFETY' } } : { status: 'failed', error: { message: 'blocked' }, steps: [] };
-  await assert.rejects(complete({ profile: profileFor(protocol), history: [], system: '', fetcher: async () => Response.json(blocked) }), /blocked|failed/);
+  await assert.rejects(complete({ profile: { ...profileFor(protocol), maxRetries: 0 }, history: [], system: '', fetcher: async () => Response.json(blocked) }), /blocked|failed/);
   const malformed = answer(protocol, { tool: { name: 'write_file', arguments: [] } });
-  await assert.rejects(complete({ profile: profileFor(protocol), history: [], system: '', fetcher: async () => Response.json(malformed) }), /invalid JSON/);
-  await assert.rejects(complete({ profile: profileFor(protocol), history: [], system: '', fetcher: async () => new Response('data: {bad}\n\n', { headers: { 'content-type': 'text/event-stream' } }) }), /malformed streaming JSON/);
+  await assert.rejects(complete({ profile: { ...profileFor(protocol), maxRetries: 0 }, history: [], system: '', fetcher: async () => Response.json(malformed) }), /invalid JSON/);
+  await assert.rejects(complete({ profile: { ...profileFor(protocol), maxRetries: 0 }, history: [], system: '', fetcher: async () => new Response('data: {bad}\n\n', { headers: { 'content-type': 'text/event-stream' } }) }), /malformed streaming JSON/);
 });
 test('Gemini thinking controls use native fields and include thinking in token totals', () => {
   const build = extra => buildRequest({ ...profileFor('gemini'), ...extra }, [], [], '').body.generationConfig;

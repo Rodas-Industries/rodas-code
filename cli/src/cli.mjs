@@ -562,6 +562,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
           if (!flags.json && result.change) ui.fileChange?.(result.change);
         },
         onDiagnostics: diagnostics => {
+          if (diagnostics.resetOutput && !flags.json) ui.beginResponse?.();
           emit({ type: 'api.diagnostics', ...diagnostics });
           if (diagnostics.keyFallback) { if (interactive) account.setProfile(profile, { keyName: diagnostics.keyFallback.to }); ui.stopSpinner(); ui.info(`Key ${diagnostics.keyFallback.from} returned HTTP ${diagnostics.keyFallback.status}; trying ${diagnostics.keyFallback.to}.`); }
           if (diagnostics.retry) { ui.stopSpinner(); ui.info(`Retry ${diagnostics.retry.attempt}/${diagnostics.retry.maxRetries}${diagnostics.retry.status ? ` after HTTP ${diagnostics.retry.status}` : ''} in ${(diagnostics.retry.delayMs / 1000).toFixed(1)}s`); }

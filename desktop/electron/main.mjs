@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, dialog, safeStorage, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, safeStorage, Menu, shell } from 'electron';
+import { DesktopUpdates, DESKTOP_UPDATE_INTERVAL_MS } from './updates.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { sessions } from './engine.mjs';
 const root = dirname(fileURLToPath(import.meta.url));
 const page = pathToFileURL(join(root, '../dist/index.html')).href;
 if (process.env.RODAS_DESKTOP_HOME) app.setPath('userData', process.env.RODAS_DESKTOP_HOME);
-let window, backend, quitting = false;
+let window, backend, updater, updateTimer, quitting = false;
 const ownInstance = app.requestSingleInstanceLock();
 if (!ownInstance) app.quit();
 else {
@@ -38,6 +39,12 @@ else {
   ipcMain.handle('rodas:invoke', async (event, action, args) => {
     trusted(event);
     if (bootError) throw new Error('Unable to load Rodas configuration: ' + bootError.message);
+    if (action === 'checkUpdates') { await updater.check({ force: true }); return backend.view(); }
+    if (action === 'installUpdate') {
+      const choice = await dialog.showMessageBox(window, { title: 'Update Rodas Desktop', message: 'Download the verified update and open its installer? Your saved conversations are preserved. Background tasks continue.', buttons: ['Cancel', 'Download and install'], defaultId: 0, cancelId: 0 });
+      if (choice.response === 1) await updater.install();
+      return backend.view();
+    }
     if (action === 'chooseProject') {
       const choice = await dialog.showOpenDialog(window, { title: 'Open a project', properties: ['openDirectory'] });
       if (choice.canceled) return backend.view();
@@ -71,12 +78,18 @@ else {
     window.on('closed', () => { window = null; });
     window.loadURL(page);
   }
+  updater = new DesktopUpdates({ home: userData, openInstaller: async path => { const error = await shell.openPath(path); if (error) throw new Error(error); app.quit(); }, onChange: state => { backend.update = state; backend.changed(); } });
   createWindow();
+  if (app.isPackaged && !process.env.RODAS_DESKTOP_SMOKE && !process.env.RODAS_DESKTOP_HOME) {
+    window.webContents.once('did-finish-load', () => { updater.check().catch(() => {}); });
+    updateTimer = setInterval(() => { if (updater.state.status !== 'downloading' && updater.state.status !== 'installing') updater.check().catch(() => {}); }, DESKTOP_UPDATE_INTERVAL_MS);
+    updateTimer.unref();
+  }
   app.on('activate', () => { if (!window) createWindow(); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
   app.on('before-quit', event => {
     if (quitting) return;
-    event.preventDefault(); quitting = true;
+    event.preventDefault(); quitting = true; clearInterval(updateTimer);
     backend.close().finally(() => app.quit());
   });
 }

@@ -46,6 +46,7 @@ async function runTask(task, options) {
       callbacksForTask.onThinking = text => { if (!task.liveText) task.liveThinking = ((task.liveThinking || '') + text).slice(-12000); publish(task, 'onThinking', [text]); };
       callbacksForTask.onActivity = label => { task.liveActivity = label; publish(task, 'onActivity', [label]); };
       callbacksForTask.onDiagnostics = diagnostics => {
+          if (diagnostics.resetOutput) { task.liveText = ''; task.liveThinking = ''; }
         if (diagnostics.retry) { const retry = diagnostics.retry; task.liveActivity = 'Retry ' + retry.attempt + '/' + retry.maxRetries + (retry.status ? ' after HTTP ' + retry.status : '') + ' in ' + (retry.delayMs / 1000).toFixed(1) + 's'; }
         publish(task, 'onDiagnostics', [diagnostics]);
       };

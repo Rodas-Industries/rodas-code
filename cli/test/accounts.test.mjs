@@ -95,11 +95,11 @@ test('rate-limited keys fail over promptly; an explicitly pinned key never falls
   await isolated(t); const config = fixtureConfig(); let calls = 0;
   const fetcher = async () => ++calls === 1 ? Response.json({ error: { message: 'quota' } }, { status: 429 }) : Response.json(answer('responses'));
   await complete({ profile: resolveProfile(config), history: [], system: '', fetcher }); assert.equal(calls, 2);
-  calls = 0; await assert.rejects(complete({ profile: resolveProfile(config, { key: 'backup' }), history: [], system: '', fetcher: async () => { calls++; return new Response('denied', { status: 401 }); } }), /401/); assert.equal(calls, 1);
+  calls = 0; await assert.rejects(complete({ profile: { maxRetries: 0, ...resolveProfile(config, { key: 'backup' }) }, history: [], system: '', fetcher: async () => { calls++; return new Response('denied', { status: 401 }); } }), /401/); assert.equal(calls, 1);
 });
 test('an accepted but interrupted stream never switches keys or replays the request', async t => {
   await isolated(t); let calls = 0;
-  await assert.rejects(complete({ profile: resolveProfile(fixtureConfig()), history: [], system: '', fetcher: async () => { calls++; return new Response('data: {"type":"response.output_text.delta","delta":"partial"}\n\n', { headers: { 'content-type': 'text/event-stream' } }); } }), /before completion/); assert.equal(calls, 1);
+  await assert.rejects(complete({ profile: { ...resolveProfile(fixtureConfig()), maxRetries: 0 }, history: [], system: '', fetcher: async () => { calls++; return new Response('data: {"type":"response.output_text.delta","delta":"partial"}\n\n', { headers: { 'content-type': 'text/event-stream' } }); } }), /before completion/); assert.equal(calls, 1);
 });
 test('one setup run can add multiple providers, multiple keys, and choose discovered models', async t => {
   await isolated(t); const config = defaults();

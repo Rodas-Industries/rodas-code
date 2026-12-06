@@ -72,6 +72,7 @@ for (const protocol of ['responses', 'messages', 'chat-completions', 'gemini', '
 
 test('failed requests emit PostModelRequest once and preserve the original error if its hook fails', async t => {
   const options = await fixture(t); let requests = 0; const failures = [];
+  options.profile.maxRetries = 0;
   options.hooks = [hook('PreModelRequest'), hook('PostModelRequest'), hook('PostModelRequest', 'node fail.cjs'), hook('TaskError')];
   await assert.rejects(runAgent({ ...options, onHook: event => { options.onHook(event); if (event.error) failures.push(event.error); }, fetcher: async () => { requests++; return Response.json({ error: { message: 'Fixture unauthorized' } }, { status: 401 }); } }), /Fixture unauthorized/);
   assert.equal(requests, 1); assert.equal(failures.length, 1);

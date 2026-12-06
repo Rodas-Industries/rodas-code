@@ -11,3 +11,4 @@ export const accounts = await get('router-account');
 export const reasoning = await get('reasoning-config');
 export const skills = await get('skills');
 export const mcp = await get('mcp');
+export const updates = await get('updates');

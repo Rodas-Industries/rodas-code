@@ -181,7 +181,7 @@ for (const protocol of ['responses', 'gemini', 'gemini-interactions']) test(prot
   const saved = await readFile(join(cwd, 'sessions', session.id + '.json'), 'utf8');
   const info = await discoverDaemon(), events = await (await daemonRequest(info, '/task/' + session.id + '/events')).text();
   for (const secret of ['fixture-expired', 'fixture-valid']) { assert.ok(!saved.includes(secret)); assert.ok(!events.includes(secret)); }
-  keys.length = 0; const pinned = resolveProfile(config, { key: 'primary' });
+    keys.length = 0; const pinned = { ...resolveProfile(config, { key: 'primary' }), maxRetries: 0 };
   await assert.rejects(new DaemonTask({ profile: pinned, session: newSession(pinned, cwd), cwd, prompt: 'Pinned', maxSteps: 3, noTools: true }).run(), /401/);
   assert.deepEqual(keys, ['fixture-expired']);
 });

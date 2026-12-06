@@ -1,6 +1,6 @@
 # Rodas Desktop preview
 
-An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.8 and are attached to the same GitHub release. Desktop is an early preview.
+An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.9 and are attached to the same GitHub release. Desktop is an early preview.
 
 Use **Chat without a project** in the workspace sidebar to talk without opening a folder. Conversations preserve their history when resumed. MCP, search, questions, and skills remain available; project file tools and shell commands require a project.
 
@@ -35,7 +35,7 @@ Run /skills to browse 50 bundled workflows, search by name or purpose, preview i
 
 /continue and /retry resume the current saved context without adding a duplicate user message or repeating completed tools. They refuse to start a second turn while work is running. /stop cancels the current turn. /resume opens saved conversations for the current project. /status, /usage, /context, and /queue show conversation details, and /thinking toggles the thinking preview.
 
-/config opens provider retry settings. /config set maxRetries 8 sets eight retries for the selected provider; use 0 to disable or default to reset to five. Settings apply to the next turn. Temporary network failures, rate limits, overloaded servers, and gateway errors retry with bounded backoff, respecting Retry-After up to 30 seconds. Authentication and request validation errors fail immediately, although an available alternate API key may still be tried. Accepted or partially streamed responses are not automatically replayed; use /retry to continue from saved context after a stream failure.
+/config opens provider retry settings. /config set maxRetries 8 sets eight retries for the selected provider; use 0 to disable or default to reset to five. Settings apply to the next turn. Temporary network failures, rate limits, overloaded servers, and gateway errors retry with bounded backoff, respecting Retry-After up to 30 seconds. Authentication and validation errors also retry. Interrupted model streams are retried automatically; completed tool results are preserved.
 
 | Shortcut | Action |
 | --- | --- |
@@ -82,3 +82,7 @@ The renderer has no Node integration or network access, a sandboxed preload, a r
 The composer API protocol dropdown and /protocol command save a protocol per model and provider, shared with CLI. Choose Provider default to remove an override. Protocol changes wait until the current turn finishes and preserve conversation history. Model selection displays each model's effective API protocol.
 
 After a provider error, unanswered user messages at the end of the conversation show Remove failed message. Removal persists when reopening the conversation. Earlier answered messages, archived history, and tool results stay intact. Messages with a partial assistant response are kept so completed work remains represented. Removal is unavailable while a task is active.
+
+All failed model requests retry automatically within the configured maxRetries budget (default five, range 0 to 20). This includes every unsuccessful HTTP status, authentication and validation failures, timeouts, malformed responses, incomplete generation, and interrupted streams. Default delays are 1, 2, 4, 8, and 16 seconds, capped at 30 seconds for larger budgets. Retry-After overrides the delay only when it exceeds one second, capped at 30 seconds. Cancellation stops retries. Failed partial output is cleared before retrying; completed tool results remain in history and are not replayed.
+
+Desktop 0.9.9 adds verified GitHub updates for the packaged Windows app. Checks run at startup and every 15 minutes while open, using a 15-minute cache. A popup offers Download and install or Later when a newer release has an installer and SHA256 checksum. Settings includes Check for Desktop updates to bypass the cache. Installer launch requires confirmation, preserves conversations, and leaves daemon tasks running. Versions through 0.9.8 have no Desktop updater and need one manual installation of 0.9.9. Source development and isolated smoke launches do not run automatic checks.

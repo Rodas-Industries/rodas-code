@@ -1,5 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const actions = new Set(['bootstrap', 'chooseProject', 'selectProject', 'models', 'openSession', 'newSession', 'deleteSession', 'deleteFailedMessage', 'send', 'continueTask', 'skills', 'configure', 'mcp', 'useChatWorkspace', 'cancel', 'reply', 'setMode', 'setPermission', 'setSubagents', 'switchModel', 'setReasoning', 'setProtocol', 'saveProvider', 'refreshAccount', 'clearQueue', 'export']);
+actions.add('checkUpdates'); actions.add('installUpdate');
 contextBridge.exposeInMainWorld('rodas', Object.freeze({
   invoke(action, args = {}) {
     if (!actions.has(action)) return Promise.reject(new Error('Unknown desktop action.'));

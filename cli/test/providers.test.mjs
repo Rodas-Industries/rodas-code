@@ -11,7 +11,7 @@ for (const protocol of ['messages', 'responses', 'chat-completions']) {
       const body = answer(protocol, { tool: { name: 'read_file', arguments: { path: 'hello.txt', start_line: 1, end_line: 5 } } });
       let captured;
       const baseUrl = await server(t, (req, res, payload) => { captured = { req, payload }; res.writeHead(200, { 'content-type': streaming ? 'text/event-stream' : 'application/json' }); res.end(streaming ? wire(protocol, body) : JSON.stringify(body)); });
-      const result = await complete({ profile: { protocol, baseUrl, model: 'alias' }, history: [{ role: 'user', text: 'Read the file' }], tools: TOOL_DEFINITIONS, system: 'Instructions' });
+      const result = await complete({ waitForRetry: async () => {}, profile: { protocol, baseUrl, model: 'alias' }, history: [{ role: 'user', text: 'Read the file' }], tools: TOOL_DEFINITIONS, system: 'Instructions' });
       assert.deepEqual(result.calls[0], { id: 'tool_1', name: 'read_file', arguments: { path: 'hello.txt', start_line: 1, end_line: 5 } });
       assert.equal(result.usage.output_tokens || result.usage.completion_tokens, 6);
       assert.equal(captured.payload.model, 'alias');
@@ -27,7 +27,7 @@ for (const protocol of ['messages', 'responses', 'chat-completions']) {
   }
   test(`${protocol}: truncated stream is rejected`, async () => {
     const fetcher = async () => new Response(protocol === 'messages' ? event('message_start', { message: {} }) : protocol === 'responses' ? event('response.created', { response: {} }) : 'data: {"choices":[]}\n\n', { headers: { 'content-type': 'text/event-stream' } });
-    await assert.rejects(complete({ profile: { protocol, baseUrl: 'http://test/v1', model: 'x' }, history: [], system: '', fetcher }), /before completion/);
+    await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol, baseUrl: 'http://test/v1', model: 'x' }, history: [], system: '', fetcher }), /before completion/);
   });
 }
 
@@ -62,8 +62,8 @@ test('Responses retries the Router include rejection once and remembers compatib
   assert.deepEqual(seen[1].body.input, seen[0].body.input); assert.equal(seen[1].body.instructions, 'Instructions');
   assert.equal(diagnostics[0].compatibility, 'responses.include');
   await complete({ profile, history, system: '', fetcher }); assert.equal(seen.length, 3); assert.equal(seen[2].body.include, undefined);
-  await complete({ profile: { ...profile, model: 'native' }, history, system: '', fetcher }); assert.ok(seen[3].body.include);
-  await complete({ profile: { ...profile, baseUrl: 'https://other.test/v1' }, history, system: '', fetcher }); assert.ok(seen[4].body.include);
+  await complete({ waitForRetry: async () => {}, profile: { ...profile, model: 'native' }, history, system: '', fetcher }); assert.ok(seen[3].body.include);
+  await complete({ waitForRetry: async () => {}, profile: { ...profile, baseUrl: 'https://other.test/v1' }, history, system: '', fetcher }); assert.ok(seen[4].body.include);
 });
 test('Responses compatibility does not retry other validation errors or forced native requests', async () => {
   for (const [message, profile] of [
@@ -71,7 +71,7 @@ test('Responses compatibility does not retry other validation errors or forced n
     ['Responses field include requires a native Responses provider', { responsesInclude: true }],
   ]) {
     let calls = 0;
-    await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', ...profile }, history: [], system: '', fetcher: async () => { calls++; return Response.json({ error: { message } }, { status: 422 }); } }), /422/);
+    await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', ...profile }, history: [], system: '', fetcher: async () => { calls++; return Response.json({ error: { message } }, { status: 422 }); } }), /422/);
     assert.equal(calls, 1);
   }
 });
@@ -84,7 +84,7 @@ test('Responses compatibility never removes encrypted history or retries an acce
     if (calls === 1) return Response.json({ error: { message: 'Responses field include requires a native Responses provider' } }, { status: 422 });
     return new Response(event('response.created', { response: {} }), { headers: { 'content-type': 'text/event-stream' } });
   };
-  await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x' }, history, system: '', fetcher }), /before completion/);
+  await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x' }, history, system: '', fetcher }), /before completion/);
   assert.equal(calls, 2);
 });
 test('Messages preserves signed thinking and batches multiple tool results', () => {
@@ -94,21 +94,21 @@ test('Messages preserves signed thinking and batches multiple tool results', () 
 });
 test('bad tool JSON is rejected before a tool can run', async () => {
   const data = answer('responses', { tool: { name: 'write_file', arguments: {} } }); data.output[0].arguments = '{bad';
-  await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://test', model: 'x' }, history: [], system: '', fetcher: async () => Response.json(data) }), /invalid JSON/);
+  await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol: 'responses', baseUrl: 'http://test', model: 'x' }, history: [], system: '', fetcher: async () => Response.json(data) }), /invalid JSON/);
 });
 test('API failures include router request IDs without credentials', async () => {
-  await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://test', model: 'x' }, history: [], system: '', fetcher: async () => Response.json({ error: { message: 'Access denied' } }, { status: 403, headers: { 'x-rodas-request-id': 'req_123' } }) }), /HTTP 403: Access denied.*req_123/);
+  await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol: 'responses', baseUrl: 'http://test', model: 'x' }, history: [], system: '', fetcher: async () => Response.json({ error: { message: 'Access denied' } }, { status: 403, headers: { 'x-rodas-request-id': 'req_123' } }) }), /HTTP 403: Access denied.*req_123/);
 });
-test('retryable HTTP failure retries before streaming; auth failure does not retry', async () => {
+test('retryable HTTP failure retries before streaming; auth failure retries too', async () => {
   let attempts = 0; const retries = [];
-  const result = await fetchWithRetry('http://test', {}, async () => ++attempts < 3 ? new Response('busy', { status: 429, headers: { 'retry-after': '0' } }) : Response.json({ ok: true }), retry => retries.push(retry));
+  const result = await fetchWithRetry('http://test', {}, async () => ++attempts < 3 ? new Response('busy', { status: 429, headers: { 'retry-after': '0' } }) : Response.json({ ok: true }), retry => retries.push(retry), [], 5, async () => {});
   assert.equal((await result.json()).ok, true); assert.equal(attempts, 3); assert.equal(retries.length, 2);
-  attempts = 0; await assert.rejects(fetchWithRetry('http://test', {}, async () => { attempts++; return new Response('denied', { status: 401 }); }), /401/); assert.equal(attempts, 1);
+  attempts = 0; await assert.rejects(fetchWithRetry('http://test', {}, async () => { attempts++; return new Response('denied', { status: 401, headers: { 'retry-after': '0' } }); }, undefined, [], 5, async () => {}), /401/); assert.equal(attempts, 6);
 });
 
 test('default retry budget survives five temporary failures and reports the total', async () => {
   let attempts = 0; const retries = [];
-  const result = await fetchWithRetry('http://test', {}, async () => ++attempts <= 5 ? new Response('overloaded', { status: 529, headers: { 'retry-after': '0' } }) : Response.json({ ok: true }), retry => retries.push(retry));
+  const result = await fetchWithRetry('http://test', {}, async () => ++attempts <= 5 ? new Response('overloaded', { status: 529, headers: { 'retry-after': '0' } }) : Response.json({ ok: true }), retry => retries.push(retry), [], 5, async () => {});
   assert.equal((await result.json()).ok, true); assert.equal(attempts, 6);
   assert.deepEqual(retries.map(item => [item.attempt, item.maxRetries]), [[1, 5], [2, 5], [3, 5], [4, 5], [5, 5]]);
 });
@@ -116,19 +116,19 @@ test('default retry budget survives five temporary failures and reports the tota
 for (const maxRetries of [0, 1, 7, 20]) {
   test('configurable retry budget is bounded at ' + maxRetries, async () => {
     let attempts = 0;
-    await assert.rejects(fetchWithRetry('http://test', {}, async () => { attempts++; return new Response('busy', { status: 503, headers: { 'retry-after': '0' } }); }, undefined, [], maxRetries), /HTTP 503/);
+    await assert.rejects(fetchWithRetry('http://test', {}, async () => { attempts++; return new Response('busy', { status: 503, headers: { 'retry-after': '0' } }); }, undefined, [], maxRetries, async () => {}), /HTTP 503/);
     assert.equal(attempts, maxRetries + 1);
   });
 }
 
-test('profile retry configuration reaches the native request and permanent failures do not repeat', async () => {
+test('profile retry configuration reaches the native request and all HTTP failures repeat within the configured budget', async () => {
   for (const status of [400, 401, 403, 404, 422]) {
     let attempts = 0;
-    await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', maxRetries: 10 }, history: [], system: '', fetcher: async () => { attempts++; return new Response('permanent', { status }); } }), new RegExp('HTTP ' + status));
-    assert.equal(attempts, 1);
+    await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', maxRetries: 2 }, history: [], system: '', fetcher: async () => { attempts++; return new Response('permanent', { status, headers: { 'retry-after': '0' } }); } }), new RegExp('HTTP ' + status));
+    assert.equal(attempts, 3);
   }
   let attempts = 0;
-  await assert.rejects(complete({ profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', maxRetries: 1 }, history: [], system: '', fetcher: async () => { attempts++; return new Response('busy', { status: 429, headers: { 'retry-after': '0' } }); } }), /HTTP 429/);
+  await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { maxRetries: 0, protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'x', maxRetries: 1 }, history: [], system: '', fetcher: async () => { attempts++; return new Response('busy', { status: 429, headers: { 'retry-after': '0' } }); } }), /HTTP 429/);
   assert.equal(attempts, 2);
 });
 

@@ -103,6 +103,7 @@ export class DesktopBackend extends EventEmitter {
       requests: this.requests, context: this.context, account: this.account.state,
       accountLines: accounts.routerAccountHud(this.account.state, 180), accountDetails: accounts.routerAccountDetails(this.account.state),
       error: this.error || '', daemonWarning: this.daemonWarning || '',
+      update: this.update || { status: 'idle', current: this.api.core.VERSION, available: null },
     };
   }
   changed() {
@@ -437,7 +438,10 @@ export class DesktopBackend extends EventEmitter {
     else if (event.name === 'onText') { this.liveText += item; this.liveThinking = ''; }
     else if (event.name === 'onThinking' && !this.liveText) this.liveThinking = (this.liveThinking + item).slice(-12000);
     else if (event.name === 'onActivity') this.activity = item;
-    else if (event.name === 'onDiagnostics' && item.retry) this.activity = 'Retry ' + item.retry.attempt + '/' + item.retry.maxRetries + (item.retry.status ? ' after HTTP ' + item.retry.status : '') + ' in ' + (item.retry.delayMs / 1000).toFixed(1) + 's';
+    else if (event.name === 'onDiagnostics' && item.retry) {
+      if (item.resetOutput) { this.liveText = ''; this.liveThinking = ''; }
+      this.activity = 'Retry ' + item.retry.attempt + '/' + item.retry.maxRetries + (item.retry.status ? ' after HTTP ' + item.retry.status : '') + ' in ' + (item.retry.delayMs / 1000).toFixed(1) + 's';
+    }
     else if (event.name === 'onTool') this.tool = { name: item.name, arguments: item.arguments };
     else if (event.name === 'onResult') this.tool = null;
     else if (event.name === 'onContext') this.context = item;

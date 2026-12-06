@@ -164,6 +164,7 @@ test('failed unanswered desktop messages can be removed after errors and remain 
     res.end(JSON.stringify({ error: { message: 'Fixture provider rejected the request.' } }));
   });
   const { backend, root, vault } = await fixture(t, { baseUrl });
+  await backend.dispatch('configure', { key: 'maxRetries', value: 0 });
   await backend.dispatch('newSession');
   const id = backend.session.id;
   backend.session.history.push({ role: 'user', text: 'Earlier question' }, { role: 'assistant', text: 'Earlier answer' });
@@ -271,6 +272,7 @@ test('desktop continue and retry keep saved context without adding a user messag
     }
   });
   const { backend, project } = await fixture(t, { baseUrl, confirm: async () => true });
+  await backend.dispatch('configure', { key: 'maxRetries', value: 0 });
   await assert.rejects(backend.dispatch('continueTask'), /No conversation/);
   await backend.dispatch('newSession'); await backend.dispatch('setPermission', { permission: 'full-access' });
   await backend.dispatch('send', { text: 'Write once.txt' }); await waitFor(() => backend.status === 'error');

@@ -4,8 +4,8 @@ Rodas is an agent harness with a terminal app and a desktop preview. Both use th
 
 | Directory | Purpose |
 | --- | --- |
-| [cli/](cli/) | The rodas-cli npm package, currently 0.9.8 |
-| [desktop/](desktop/) | Electron + React desktop preview, currently 0.9.8 |
+| [cli/](cli/) | The rodas-cli npm package, currently 0.9.9 |
+| [desktop/](desktop/) | Electron + React desktop preview, currently 0.9.9 |
 | [.github/workflows/](.github/workflows/) | Checks, CLI release packaging, and desktop installer builds |
 
 ## Run from source
@@ -55,6 +55,8 @@ npm run dist:desktop
 
 dist:desktop creates an unsigned Windows installer under desktop/release/. Desktop and CLI share the same release version. Desktop is not installed globally with npm.
 
-Publishing one GitHub release tagged v0.9.8 builds and tests both applications. After both builds succeed, the release workflow uploads rodas-cli-0.9.8.tgz, SHA256SUMS, Rodas-Desktop-0.9.8-Setup.exe, and SHA256SUMS-desktop.txt to that same release. The CLI updater keeps its existing archive and checksum names. The workflow does not publish to npm. Future releases must update both package versions and lockfiles together with the CLI engine version; a validation script enforces this. See [CLI documentation](cli/README.md) for terminal features and registry commands.
+Publishing one GitHub release tagged v0.9.9 builds and tests both applications. After both builds succeed, the release workflow uploads rodas-cli-0.9.9.tgz, SHA256SUMS, Rodas-Desktop-0.9.9-Setup.exe, and SHA256SUMS-desktop.txt to that same release. The CLI updater keeps its existing archive and checksum names. The workflow does not publish to npm. Future releases must update both package versions and lockfiles together with the CLI engine version; a validation script enforces this. See [CLI documentation](cli/README.md) for terminal features and registry commands.
 
 The local registry's existing data stays at .artifacts/registry/ at repository root. Root registry scripts forward to the CLI scripts, so the existing setup remains available after the move.
+
+Run `npm run pack:cli` to create a local CLI archive under `.artifacts/packages/`. Local package archives stay out of the repository root.

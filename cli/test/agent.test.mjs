@@ -61,7 +61,7 @@ for (const protocol of ['messages', 'responses', 'chat-completions', 'gemini', '
 }
 for (const protocol of ['messages', 'responses', 'chat-completions', 'gemini', 'gemini-interactions']) test(protocol + ': token-limit response never executes its proposed file write', async t => {
   const cwd = await workspace(t); const profile = { name: 'x', protocol, model: 'x', baseUrl: 'http://fixture' }; const session = newSession(profile, cwd);
-  await assert.rejects(runAgent({ profile, session, prompt: 'Write', cwd, mode: 'full-access', persist: async () => {}, fetcher: async () => Response.json(answer(protocol, { truncated: true, tool: { name: 'write_file', arguments: { path: 'bad', content: 'bad' } } })) }), /token limit/);
+  await assert.rejects(runAgent({ profile: { ...profile, maxRetries: 0 }, session, prompt: 'Write', cwd, mode: 'full-access', persist: async () => {}, fetcher: async () => Response.json(answer(protocol, { truncated: true, tool: { name: 'write_file', arguments: { path: 'bad', content: 'bad' } } })) }), /token limit/);
   await assert.rejects(readFile(join(cwd, 'bad')), { code: 'ENOENT' }); assert.equal(session.history.length, 1);
 });
 test('cancellation after one tool still pairs remaining tool calls with errors', async t => {
