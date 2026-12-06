@@ -102,6 +102,15 @@ test('state excludes native payloads and reconstructs uncompacted full history',
   assert.equal(view.permission, 'ask'); assert.equal(view.subagentPermission, 'disabled');
 });
 
+test('saved thinking is readable after completion and compaction without exposing opaque payloads', () => {
+  const native = [{ type: 'reasoning', summary: [{ text: '**First**' }, { text: '**Second**' }], encrypted_content: 'private-secret' }];
+  const view = publicSession({ history: [{ role: 'assistant', text: 'Done', native }], compactions: [{ history: [{ role: 'assistant', text: 'Earlier', native: [{ type: 'thinking', thinking: 'Earlier thought', signature: 'secret-signature' }] }] }] });
+  assert.equal(view.history[0].thinking, 'Earlier thought');
+  assert.equal(view.history[1].thinking, '**First**\n\n**Second**');
+  assert.ok(!JSON.stringify(view).includes('private-secret'));
+  assert.ok(!JSON.stringify(view).includes('secret-signature'));
+});
+
 test('reply attribution survives compaction archives and does not guess for older sessions', () => {
   const view = publicSession({ id: 'test', model: 'current-model', profile: 'current-provider', history: [{ role: 'assistant', text: 'Legacy answer' }, { role: 'assistant', text: 'Second answer', model: 'second-model', provider: 'second-provider', protocol: 'messages' }], compactions: [{ history: [{ role: 'assistant', text: 'First answer', model: 'first-model', provider: 'first-provider', protocol: 'responses' }] }] });
   assert.equal(view.history[0].model, 'first-model'); assert.equal(view.history[0].provider, 'first-provider');

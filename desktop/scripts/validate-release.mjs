@@ -5,5 +5,6 @@ const cli = await read('../../cli/package.json');
 const desktop = await read('../package.json');
 const lock = await read('../package-lock.json');
 const tag = process.env.RELEASE_TAG || 'v' + VERSION;
-if (cli.name !== 'rodas-cli' || desktop.name !== 'rodas-desktop' || cli.version !== VERSION || desktop.version !== VERSION || lock.version !== VERSION || lock.packages[''].version !== VERSION || tag !== 'v' + VERSION) throw new Error('The release tag, CLI engine, CLI package, Desktop package, and Desktop lockfile must use the same version.');
+const packageVersion = VERSION.replace(/^(\d+\.\d+\.\d+)\.(\d+)$/, '$1-$2');
+if (cli.name !== 'rodas-cli' || desktop.name !== 'rodas-desktop' || cli.version !== packageVersion || desktop.version !== packageVersion || lock.version !== packageVersion || lock.packages[''].version !== packageVersion || !['v' + VERSION, 'v' + packageVersion].includes(tag)) throw new Error('The release tag, CLI engine, CLI package, Desktop package, and Desktop lockfile must use matching versions.');
 console.log('Verified shared CLI and Desktop release ' + tag + '.');

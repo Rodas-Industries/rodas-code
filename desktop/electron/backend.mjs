@@ -3,7 +3,7 @@ import { realpath, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { removableFailedMessages } from './failed-messages.mjs';
-import { config as core, sessions, daemon, models, locks, accounts, reasoning, skills as skillApi, mcp as mcpApi } from './engine.mjs';
+import { config as core, sessions, daemon, models, locks, accounts, reasoning, thinking, skills as skillApi, mcp as mcpApi } from './engine.mjs';
 
 export const ACTIONS = new Set(['bootstrap', 'models', 'openSession', 'newSession', 'deleteSession', 'deleteFailedMessage', 'send', 'continueTask', 'skills', 'configure', 'mcp', 'useChatWorkspace', 'cancel', 'reply', 'setMode', 'setPermission', 'setSubagents', 'switchModel', 'setReasoning', 'setProtocol', 'saveProvider', 'refreshAccount', 'clearQueue']);
 const permissions = ['ask', 'read-only', 'auto-edit', 'full-access'];
@@ -20,7 +20,7 @@ export function publicSession(session) {
     id: session.id, cwd: session.cwd, title: session.title || history.find(turn => turn.role === 'user')?.text?.slice(0, 70) || 'New conversation',
     profile: session.profile, model: session.model, protocol: session.protocol,
     permission: session.permission || 'ask', taskMode: session.taskMode || 'edit', subagentPermission: session.subagentPermission || 'disabled',
-    history: history.map(turn => ({ role: turn.role, text: turn.text || '', name: turn.name, callId: turn.callId, isError: turn.isError, change: turn.change, model: turn.model, provider: turn.provider, protocol: turn.protocol, source: turn.source, deleteIndex: turn.deleteIndex })),
+    history: history.map(turn => ({ role: turn.role, text: turn.text || '', thinking: turn.role === 'assistant' ? thinking.reasoningText(turn.native) : '', name: turn.name, callId: turn.callId, isError: turn.isError, change: turn.change, model: turn.model, provider: turn.provider, protocol: turn.protocol, source: turn.source, deleteIndex: turn.deleteIndex })),
     plan: session.plan, goal: session.goal, subagents: session.subagents, usage: session.usage,
     pendingMessages: session.pendingMessages || [], compactions: session.compactions?.length || 0,
     skills: session.skills || [], disabledSkills: session.disabledSkills || [],

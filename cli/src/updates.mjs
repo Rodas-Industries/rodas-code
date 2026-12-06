@@ -18,6 +18,7 @@ export function stableVersion(value) {
 }
 function parseVersion(value) {
   if (typeof value !== 'string') return null;
+  value = value.replace(/^(v?\d+\.\d+\.\d+)\.(\d+)$/, '$1-$2');
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
   if (!match || match[0] !== value) return null;
   const core = match.slice(1, 4).map(Number), pre = match[4]?.split('.') || [];
@@ -95,7 +96,8 @@ export async function latestRelease({ fetcher = fetch, current = VERSION } = {})
   }
   if (!release) return null;
   const version = release.tag_name.replace(/^v/, '');
-  const name = 'rodas-cli-' + version + '.tgz';
+  const packageVersion = version.replace(/^(\d+\.\d+\.\d+)\.(\d+)$/, '$1-$2');
+  const name = 'rodas-cli-' + packageVersion + '.tgz';
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const asset = assets.find(item => item?.name === name);
   if (!asset) throw new Error('Release ' + version + ' has no installable CLI package.');
@@ -126,7 +128,8 @@ export function validatePackage(bytes, version) {
     if (name === 'package/package.json') { if (manifest) throw new Error('Duplicate update manifest.'); manifest = JSON.parse(tar.subarray(offset + 512, offset + 512 + size).toString()); }
     offset += 512 + Math.ceil(size / 512) * 512;
   }
-  if (manifest?.name !== 'rodas-cli' || manifest.version !== version || manifest.bin?.rodas !== 'bin/rodas.mjs' || manifest.bin?.['rodas-cli'] !== 'bin/rodas.mjs') throw new Error('Update package identity does not match release.');
+  const packageVersion = version.replace(/^(\d+\.\d+\.\d+)\.(\d+)$/, '$1-$2');
+  if (manifest?.name !== 'rodas-cli' || manifest.version !== packageVersion || manifest.bin?.rodas !== 'bin/rodas.mjs' || manifest.bin?.['rodas-cli'] !== 'bin/rodas.mjs') throw new Error('Update package identity does not match release.');
   if (manifest.bin['rodas-code'] !== undefined && manifest.bin['rodas-code'] !== 'bin/rodas.mjs') throw new Error('Update package identity does not match release.');
   return manifest;
 }

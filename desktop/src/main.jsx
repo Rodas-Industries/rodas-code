@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import Markdown from 'react-markdown';
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, ChevronRight, CircleHelp, Clock3, Code2, Copy, Download, FileCode2, Folder, FolderOpen, GitBranch, KeyRound, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, Plus, Search, Settings2, ShieldCheck, Sparkles, Square, Terminal, Trash2, Users, X } from 'lucide-react';
 import { ModelPicker, ReasoningPicker, ProtocolPicker, reasoningTitle } from './pickers.jsx';
-import { groupTranscript } from './transcript.mjs';
+import { groupTranscript, toolBatches } from './transcript.mjs';
 import { useConversationScroll } from './use-conversation-scroll.jsx';
 import { commands, parseCommand } from './commands.mjs';
 import { McpSettings } from './mcp-settings.jsx';
@@ -58,8 +58,19 @@ function Message({ turn, grouped = false, onDelete }) {
 function ResponseGroup({ turns = [], session, live, children }) {
   const attributed = turns.find(turn => turn.role === 'assistant' && turn.model);
   const identity = attributed || (live ? { model: session?.model, provider: session?.profile, protocol: session?.protocol } : {});
-  if (!live && !turns.some(turn => turn.text || turn.change)) return null;
-  return <section className="assistant-message response-group"><div className="assistant-mark">◇</div><div className="assistant-content"><ReplyHeading {...identity} live={live}/>{turns.map((turn, index) => <React.Fragment key={index}>{turn.role === 'assistant' && turn.model && (turn.model !== identity.model || turn.provider !== identity.provider) && <ReplyHeading model={turn.model} provider={turn.provider} protocol={turn.protocol}/>}<Message turn={turn} grouped/></React.Fragment>)}{children}</div></section>;
+  const batches = toolBatches(turns);
+  const thoughts = turns.filter(turn => turn.role === 'assistant' && turn.thinking).map(turn => turn.thinking).join('\n\n');
+  const firstTool = turns.findIndex(turn => turn.role === 'tool');
+  if (!live && !turns.some(turn => turn.text || turn.change || turn.thinking)) return null;
+  return <section className="assistant-message response-group"><div className="assistant-mark">◇</div><div className="assistant-content"><ReplyHeading {...identity} live={live}/>{thoughts && <Thinking text={thoughts}/>} {turns.map((turn, index) => turn.role === 'tool' ? (index === firstTool && <ToolGroups key="tools" batches={batches}/>) : <React.Fragment key={index}>{turn.role === 'assistant' && turn.model && (turn.model !== identity.model || turn.provider !== identity.provider) && <ReplyHeading model={turn.model} provider={turn.provider} protocol={turn.protocol}/>}<Message turn={turn} grouped/></React.Fragment>)}{children}</div></section>;
+}
+function Thinking({ text, live = false }) {
+  return <details className="thinking" open={live || undefined}><summary><Sparkles size={14}/> Thinking {live && <LoaderCircle size={13} className="spin"/>}</summary><div><Markdown components={{ a: ({ children }) => <span className="text-link">{children}</span>, img: () => null }}>{text}</Markdown></div></details>;
+}
+function ToolGroups({ batches }) {
+  const calls = batches.flatMap(batch => batch.turns);
+  const failures = calls.filter(turn => turn.isError).length;
+  return <details className="tool-group"><summary><Terminal size={14}/><span>{calls.length} tool {calls.length === 1 ? 'call' : 'calls'}</span>{failures > 0 && <span className="tool-status">{failures} failed</span>}<ChevronDown size={14}/></summary><div>{batches.map((batch, index) => batch.turns.length > 1 ? <details className="tool-batch" key={batch.key}><summary><Terminal size={13}/><span>Batch {index + 1}</span><span className="tool-status">{batch.turns.length} calls</span><ChevronDown size={14}/></summary><div>{batch.turns.map((turn, i) => <Message key={turn.callId || i} turn={turn} grouped/>)}</div></details> : <Message key={batch.key} turn={batch.turns[0]} grouped/>)}</div></details>;
 }
 function ProviderSettings({ state, call, close, openMcp }) {
   const [selected, setSelected] = useState(state.session?.profile || state.activeProfile), [form, setForm] = useState({}), [busy, setBusy] = useState(false), [notice, setNotice] = useState(''), [discovery, setDiscovery] = useState(null);
@@ -251,7 +262,7 @@ function App() {
   const hasLive = busy || !!state.liveText;
   if (hasLive && groups.at(-1)?.type !== 'response') groups.push({ type: 'response', key: 'live', turns: [] });
   const liveContent = <>
-    {busy && state.liveThinking && showThinking && <details className="thinking" open><summary><Sparkles size={14}/> Thinking <LoaderCircle size={13} className="spin"/></summary><div>{state.liveThinking}</div></details>}
+    {busy && state.liveThinking && showThinking && <Thinking text={state.liveThinking} live/>}
     {state.liveText && <div className="markdown streaming"><Markdown components={{ a: ({children}) => <span className="text-link">{children}</span>, img: () => null }}>{state.liveText}</Markdown></div>}
     {busy && <div className="working" role="status"><span className="working-orbit"/><span>{state.tool ? 'Running ' + state.tool.name : state.activity || 'Working'}</span><span className="elapsed">{elapsed(seconds)}</span></div>}
     {state.tool && <details className="live-tool"><summary><Terminal size={13}/> {state.tool.name}</summary><pre>{JSON.stringify(state.tool.arguments, null, 2)}</pre></details>}

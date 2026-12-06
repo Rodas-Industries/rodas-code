@@ -60,6 +60,16 @@ test('Responses final reasoning summaries are displayed once when no summary del
   assert.deepEqual(thoughts, [thought]);
 });
 
+test('Responses reasoning sections retain paragraph breaks without splitting streamed words', async () => {
+  const data = answer('responses', { text: 'Done' });
+  data.output.unshift({ type: 'reasoning', summary: [{ type: 'summary_text', text: '**Prepare something**' }, { type: 'summary_text', text: '**Prepare something else**' }] });
+  const stream = event('response.reasoning_summary_text.delta', { item_id: 'r1', summary_index: 0, delta: '**Prepare some' }) + event('response.reasoning_summary_text.delta', { item_id: 'r1', summary_index: 0, delta: 'thing**' }) + event('response.reasoning_summary_text.delta', { item_id: 'r1', summary_index: 1, delta: '**Prepare something else**' }) + event('response.completed', { response: data });
+  const thoughts = [];
+  await complete({ profile: { protocol: 'responses', baseUrl: 'https://fixture.invalid/v1', model: 'fixture' }, history: [], system: '', onThinking: text => thoughts.push(text), fetcher: async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }) });
+  assert.equal(thoughts.join(''), '**Prepare something**\n\n**Prepare something else**');
+  assert.equal(reasoningText(data.output), thoughts.join(''));
+});
+
 test('reasoning display never exposes encrypted content, signatures, or redacted thoughts', () => {
   assert.equal(reasoningText([{ type: 'reasoning', encrypted_content: secret }, { type: 'redacted_thinking', data: secret }, { type: 'thought', signature: secret }]), '');
   assert.equal(reasoningText({ parts: [{ thoughtSignature: secret }] }), '');

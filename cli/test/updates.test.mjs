@@ -10,7 +10,7 @@ import { parseArgs } from '../src/cli.mjs';
 import { commandCompletions, RUNNING_COMMANDS } from '../src/commands.mjs';
 import { VERSION } from '../src/config.mjs';
 
-const version = VERSION.split('-')[0].split('+')[0].split('.').map((part, index) => index === 2 ? Number(part) + 1 : part).join('.');
+const version = VERSION.split('-')[0].split('+')[0].split('.').slice(0, 3).map((part, index) => index === 2 ? Number(part) + 1 : part).join('.');
 const name = 'rodas-cli-' + version + '.tgz';
 const url = 'https://github.com/Rodas-Industries/rodas-code/releases/download/v' + version + '/' + name;
 function archive(overrides = {}, entry = 'package/package.json', type = 48) {
@@ -46,7 +46,19 @@ test('package validation supports the new command alias and preserves legacy pac
   assert.throws(() => validatePackage(archive({ bin: { rodas: 'bin/rodas.mjs', 'rodas-cli': 'bin/rodas.mjs', 'rodas-code': 'bin/unexpected.mjs' } }), version), /identity/);
 });
 
+test('four-part release versions discover and validate the matching npm revision package', async () => {
+  const candidate = releaseFor('0.9.9.1');
+  candidate.assets[0].name = 'rodas-cli-0.9.9-1.tgz';
+  candidate.assets[0].browser_download_url = candidate.assets[0].browser_download_url.replace('rodas-cli-0.9.9.1.tgz', 'rodas-cli-0.9.9-1.tgz');
+  const result = await latestRelease({ current: '0.9.9', fetcher: async () => response(candidate) });
+  assert.equal(result.name, 'rodas-cli-0.9.9-1.tgz');
+  assert.equal(validatePackage(archive({ version: '0.9.9-1' }), result.version).version, '0.9.9-1');
+});
+
 test('stable version parser stays strict while update comparison accepts semantic prereleases', () => {
+  assert.equal(newerVersion('0.9.9.1', '0.9.9'), true);
+  assert.equal(newerVersion('0.9.9-1', '0.9.9.1'), false);
+  assert.equal(newerVersion('0.9.10', '0.9.9.1'), true);
   assert.deepEqual(stableVersion('v1.20.3'), [1, 20, 3]);
   for (const value of ['1.0.0-beta.1', '01.2.3', 'latest', '1.2', 'v1.2.3/evil']) assert.equal(stableVersion(value), null);
   assert.equal(newerVersion('0.10.0', '0.9.9'), true);

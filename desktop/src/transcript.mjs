@@ -9,3 +9,14 @@ export function groupTranscript(history = []) {
   }
   return groups;
 }
+
+export function toolBatches(turns = []) {
+  const batches = [];
+  let batch;
+  for (const [index, turn] of turns.entries()) {
+    if (turn.role !== 'tool') { batch = undefined; continue; }
+    if (!batch) { batch = { key: index, turns: [] }; batches.push(batch); }
+    batch.turns.push(turn);
+  }
+  return batches;
+}

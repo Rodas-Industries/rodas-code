@@ -137,9 +137,16 @@ export async function complete(options) {
   }
 }
 async function completeAttempt({ profile, history, tools = [], system, signal, onText = () => {}, onThinking = () => {}, onActivity = () => {}, onDiagnostics = () => {}, fetcher = fetch }) {
-  let phase, thinkingSeen = false;
+  let phase, thinkingSeen = false, thinkingSection;
   const activity = next => { if (phase !== next) { phase = next; onActivity(next); } };
-  const thought = text => { activity('Thinking'); if (typeof text === 'string' && text) { thinkingSeen = true; onThinking(text); } };
+  const thought = (text, section) => {
+    activity('Thinking');
+    if (typeof text !== 'string' || !text) return;
+    if (thinkingSeen && section !== undefined && thinkingSection !== undefined && section !== thinkingSection) onThinking('\n\n');
+    thinkingSeen = true;
+    if (section !== undefined) thinkingSection = section;
+    onThinking(text);
+  };
   const output = onText;
   onText = text => { if (text) { activity('Writing response'); output(text); } };
   const finish = result => { if (!thinkingSeen) { const text = reasoningText(result.native); if (text) { if (phase === 'Writing response') onThinking(text); else thought(text); } } return result; };
@@ -195,7 +202,7 @@ async function completeAttempt({ profile, history, tools = [], system, signal, o
       if (data.type === 'content_block_start') {
         blocks[data.index] = structuredClone(data.content_block);
         if (data.content_block.type === 'text' && data.content_block.text) onText(data.content_block.text);
-        if (['thinking', 'redacted_thinking'].includes(data.content_block.type)) thought(data.content_block.thinking || '');
+        if (['thinking', 'redacted_thinking'].includes(data.content_block.type)) thought(data.content_block.thinking || '', 'messages:' + data.index);
         if (data.content_block.type === 'tool_use') activity('Preparing tools');
       }
       if (data.type === 'content_block_delta') {
@@ -203,14 +210,17 @@ async function completeAttempt({ profile, history, tools = [], system, signal, o
         if (!block) throw new Error('Received a delta for an unknown Anthropic block.');
         if (delta.type === 'text_delta') { block.text = (block.text || '') + delta.text; onText(delta.text); }
         if (delta.type === 'input_json_delta') { activity('Preparing tools'); partial.set(data.index, (partial.get(data.index) || '') + delta.partial_json); }
-        if (delta.type === 'thinking_delta') { block.thinking = (block.thinking || '') + delta.thinking; thought(delta.thinking); }
+        if (delta.type === 'thinking_delta') { block.thinking = (block.thinking || '') + delta.thinking; thought(delta.thinking, 'messages:' + data.index); }
         if (delta.type === 'signature_delta') block.signature = (block.signature || '') + delta.signature;
       }
       if (data.type === 'message_delta') { usage = { ...usage, ...data.usage }; finishReason = data.delta?.stop_reason; }
       if (data.type === 'message_stop') { done = true; break; }
     } else if (profile.protocol === 'responses') {
       if (data.type === 'response.output_item.added' && data.item?.type === 'reasoning') activity('Thinking');
-      if (data.type === 'response.reasoning_summary_text.delta' || data.type === 'response.reasoning_text.delta') thought(data.delta);
+      if (data.type === 'response.reasoning_summary_text.delta' || data.type === 'response.reasoning_text.delta') {
+        const section = JSON.stringify([data.item_id ?? data.output_index ?? 0, data.summary_index ?? data.content_index ?? 0]);
+        thought(data.delta, section);
+      }
       if (data.type === 'response.function_call_arguments.delta' || data.type === 'response.output_item.added' && data.item?.type === 'function_call') activity('Preparing tools');
       if (data.type === 'response.output_text.delta' || data.type === 'response.refusal.delta') onText(data.delta);
       if (data.type === 'response.completed' || data.type === 'response.incomplete') { responseData = data.response; done = true; break; }
