@@ -4,8 +4,8 @@ Rodas is an agent harness with a terminal app and a desktop preview. Both use th
 
 | Directory | Purpose |
 | --- | --- |
-| [cli/](cli/) | The rodas-cli npm package, currently 0.9.9 |
-| [desktop/](desktop/) | Electron + React desktop preview, currently 0.9.9 |
+| [cli/](cli/) | The rodas-cli npm package, currently 0.9.9.2 (npm: 0.9.9-2) |
+| [desktop/](desktop/) | Electron + React desktop preview, currently 0.9.9.2 |
 | [.github/workflows/](.github/workflows/) | Checks, CLI release packaging, and desktop installer builds |
 
 ## Run from source
@@ -33,13 +33,15 @@ The package name stays **rodas-cli**, with **rodas**, **rodas-cli**, and **rodas
 
 ## Desktop preview
 
-Open a project, configure a provider in Settings, choose a model, and send a task. Desktop can reuse CLI providers and saved conversations. New desktop API keys use Electron's OS-backed encrypted storage and are excluded from returned application state and session files. They are separate from CLI keys. Existing CLI keys retain their existing storage format.
+Open a project or choose Chat without a project, configure a provider in Settings, choose a model, and send a task. Desktop can reuse CLI providers and saved conversations. New desktop API keys use Electron's OS-backed encrypted storage and are excluded from returned application state and session files. They are separate from CLI keys. Existing CLI keys retain their existing storage format.
 
 The preview includes streaming Markdown, an anchored searchable model dropdown, adjacent per-model reasoning controls, multiple providers and keys, Plan/Edit mode, permission approvals, native user questions, queued messages, expandable tool output and file diffs, context usage, plans, subagent reports, and Rodas Router balance and quota indicators. Subagents require explicit opt-in. Full access requires a separate native confirmation.
 
 Closing the window detaches from running work. It does **not** stop the daemon. Reopen the conversation to reconnect. Use the Stop button or Esc in the composer to end the current turn, or the CLI's task management commands. A daemon restart interrupts active tasks; reconnecting the desktop does not replay the prompt.
 
-This is a first desktop preview, not a stable desktop release. It does not yet include a built-in terminal, Git review/checkpoint restore UI, desktop auto-updates, or GUI editors for MCP/hooks/skills. The shared engine still reads their existing CLI/project configuration. CLI and desktop cannot edit the same idle conversation concurrently; an active daemon task can be viewed from either client.
+Desktop includes MCP configuration, skill controls, and verified GitHub updates. Update checks run at startup and every 15 minutes while the packaged app is open, with a 15-minute cache. To check immediately, open Settings and select **Check for Desktop updates**. This bypasses the cache without restarting the app or deleting files. When an update is available, the popup offers Download and install or Later. Installation requires confirmation.
+
+Desktop remains a preview. It does not yet include a built-in terminal or Git review/checkpoint restore UI. The shared engine also reads existing CLI/project configuration. CLI and desktop cannot edit the same idle conversation concurrently; an active daemon task can be viewed from either client.
 
 See [desktop/README.md](desktop/README.md) for keyboard shortcuts, storage, and packaging.
 
@@ -55,7 +57,7 @@ npm run dist:desktop
 
 dist:desktop creates an unsigned Windows installer under desktop/release/. Desktop and CLI share the same release version. Desktop is not installed globally with npm.
 
-Publishing one GitHub release tagged v0.9.9 builds and tests both applications. After both builds succeed, the release workflow uploads rodas-cli-0.9.9.tgz, SHA256SUMS, Rodas-Desktop-0.9.9-Setup.exe, and SHA256SUMS-desktop.txt to that same release. The CLI updater keeps its existing archive and checksum names. The workflow does not publish to npm. Future releases must update both package versions and lockfiles together with the CLI engine version; a validation script enforces this. See [CLI documentation](cli/README.md) for terminal features and registry commands.
+Publishing one GitHub release tagged v0.9.9.2 builds and tests both applications. After both builds succeed, the release workflow uploads rodas-cli-0.9.9-2.tgz, SHA256SUMS, Rodas-Desktop-0.9.9.2-Setup.exe, and SHA256SUMS-desktop.txt to that same release. The CLI updater keeps its existing archive and checksum names. The workflow does not publish to npm. Future releases must update both package versions and lockfiles together with the CLI engine version; a validation script enforces this. See [CLI documentation](cli/README.md) for terminal features and registry commands.
 
 The local registry's existing data stays at .artifacts/registry/ at repository root. Root registry scripts forward to the CLI scripts, so the existing setup remains available after the move.
 
