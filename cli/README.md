@@ -1,6 +1,6 @@
 # Rodas CLI
 
-Version 0.9.9.3 saves interrupted responses before retry, checkpoints incoming text while streaming, and recovers saved drafts after a process failure. Use /diagnostics to inspect the latest request and /backup path.json to save a verified conversation backup. Restore with /import path.json; it creates a new conversation with approvals enabled. Backups include archives and file checkpoints, but are not encrypted. See the repository release notes for verification and recovery limits.
+Version 0.9.9.4 saves interrupted responses before retry, checkpoints incoming text while streaming, and recovers saved drafts after a process failure. Use /diagnostics to inspect the latest request and /backup path.json to save a verified conversation backup. Restore with /import path.json; it creates a new conversation with approvals enabled. Backups include archives and file checkpoints, but are not encrypted. See the repository release notes for verification and recovery limits.
 
 ## The Rodas CLI is in beta
 

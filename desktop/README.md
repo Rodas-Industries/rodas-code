@@ -1,8 +1,8 @@
 # Rodas Desktop preview
 
-The 0.9.9.3 release adds saved interrupted drafts, stream recovery checkpoints, request diagnostics, a background-task inspector, context-limit sources, and verified conversation backup/import. Use /backup and /import for native file dialogs. Imports create a new conversation with approvals enabled. Settings controls periodic update checks while Desktop stays open. The update popup is exercised through real updater discovery in the renderer smoke test. Full release verification runs with npm run release:verify from the repository root on Windows.
+The 0.9.9.4 release adds saved interrupted drafts, stream recovery checkpoints, request diagnostics, a background-task inspector, context-limit sources, and verified conversation backup/import. Use /backup and /import for native file dialogs. Imports create a new conversation with approvals enabled. Settings controls periodic update checks while Desktop stays open. The update popup is exercised through real updater discovery in the renderer smoke test. Full release verification runs with npm run release:verify from the repository root on Windows.
 
-An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.9.3 and are attached to the same GitHub release. Desktop is an early preview.
+An Electron and React interface for the Rodas agent engine. Desktop and CLI share version 0.9.9.4 and are attached to the same GitHub release. Desktop is an early preview.
 
 Use **Chat without a project** in the workspace sidebar to talk without opening a folder. Conversations preserve their history when resumed. MCP, search, questions, and skills remain available; project file tools and shell commands require a project.
 
@@ -90,7 +90,7 @@ npm run smoke:installer
 
 Tests use isolated configuration and local mock providers. Smoke tests open the built renderer in Electron, exercise the secure bridge, and save screenshots under the root .artifacts/ directory. They do not use real provider credentials. Linux UI smoke tests need a display server, such as xvfb-run -a npm run smoke.
 
-The Windows installer has custom Rodas setup, progress, and completion screens with a dark palette and mint accents. Choose an installation folder and desktop shortcut, then optionally launch Desktop after installation. The normal updater and Windows uninstall registration are preserved. The version remains 0.9.9.3.
+The Windows installer has custom Rodas setup, progress, and completion screens with a dark palette and mint accents. Choose an installation folder and desktop shortcut, then optionally launch Desktop after installation. The normal updater and Windows uninstall registration are preserved. The version remains 0.9.9.4.
 
 The installer UI is maintained in installer/rodas.nsh and used automatically by npm run dist and both Windows packaging workflows. smoke:installer compiles that same interface against a tiny isolated fixture and checks cancellation, invalid paths, folder normalization, progress, shortcut selection, and both launch choices. It does not install or uninstall your Rodas app.
 
@@ -106,7 +106,7 @@ All failed model requests retry automatically within the configured maxRetries b
 
 Desktop 0.9.9 adds verified GitHub updates for the packaged Windows app. Checks run at startup and every 15 minutes while open, using a 15-minute cache. A popup offers Download and install or Later when a newer release has an installer and SHA256 checksum. Settings includes Check for Desktop updates to bypass the cache. Installer launch requires confirmation, preserves conversations, and leaves daemon tasks running. Versions through 0.9.8 have no Desktop updater and need one manual installation of 0.9.9. Source development and isolated smoke launches do not run automatic checks.
 
-## Workspace tools in 0.9.9.3
+## Workspace tools in 0.9.9.4
 
 The shared agent supports background commands, file inspections/searches, web searches, and MCP tools through `start_background`, `background_status`, and `cancel_background`. It can continue independent work while these run. Permissions are resolved before launch, results arrive between steps, and tasks are collected or cancelled before the turn finishes. Background commands stay with an active daemon turn when Desktop disconnects.
 

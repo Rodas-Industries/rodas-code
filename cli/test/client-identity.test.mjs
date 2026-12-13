@@ -5,12 +5,16 @@ import { complete, discoverModels } from '../src/providers.mjs';
 import { commandCompletions } from '../src/commands.mjs';
 import { main } from '../src/cli.mjs';
 import { workspace, answer } from './helpers.mjs';
+import { VERSION, CODEX_COMPATIBILITY_VERSION } from '../src/config.mjs';
 
 const profile = (protocol = 'responses', settings = {}) => ({ name: 'rodas', model: 'fixture', protocol, baseUrl: 'https://rodasrouter.xyz/v1', authMode: 'none', ...settings });
 
 test('hosted Rodas Router automatically identifies Responses as Codex and Messages as Claude Code', () => {
   const responses = new Headers(headers(profile(), 'fixture-key'));
   assert.equal(clientIdentity(profile()), 'codex');
+  assert.equal(responses.get('user-agent'), 'codex_cli_rs/' + CODEX_COMPATIBILITY_VERSION + ' (rodas-cli/' + VERSION + ')');
+  assert.equal(CODEX_COMPATIBILITY_VERSION, '0.150.0');
+  assert.notEqual(CODEX_COMPATIBILITY_VERSION, VERSION);
   assert.match(responses.get('user-agent'), /^codex_cli_rs\//);
   assert.equal(responses.get('originator'), 'codex_cli_rs');
   assert.equal(responses.get('authorization'), 'Bearer fixture-key');

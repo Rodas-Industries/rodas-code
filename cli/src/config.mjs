@@ -6,7 +6,8 @@ import { validateReasoningConfig } from './reasoning-config.mjs';
 import { contextMetadata } from './model-context.mjs';
 import { migrateDocument } from './migrations.mjs';
 
-export const VERSION = '0.9.9.3';
+export const VERSION = '0.9.9.4';
+export const CODEX_COMPATIBILITY_VERSION = '0.150.0';
 export const DEFAULT_MAX_STEPS = 30;
 export const DEFAULT_MAX_RETRIES = 5;
 export function validateMaxRetries(value) {
@@ -202,7 +203,7 @@ export function clientIdentity(profile) {
 }
 export function headers(profile, key = credentialCandidates(profile)[0].key) {
   const identity = clientIdentity(profile);
-  const agent = identity === 'codex' ? `codex_cli_rs/${VERSION} (rodas-cli)` : identity === 'claude-code' ? `claude-cli/${VERSION} (rodas-cli)` : `rodas-cli/${VERSION}`;
+  const agent = identity === 'codex' ? `codex_cli_rs/${CODEX_COMPATIBILITY_VERSION} (rodas-cli/${VERSION})` : identity === 'claude-code' ? `claude-cli/${VERSION} (rodas-cli)` : `rodas-cli/${VERSION}`;
   const result = { 'Content-Type': 'application/json', 'User-Agent': profile.userAgent || agent, ...(identity === 'codex' ? { originator: 'codex_cli_rs' } : {}) };
   for (const [name, value] of Object.entries(profile.headers || {})) {
     for (const existing of Object.keys(result)) if (existing.toLowerCase() === name.toLowerCase()) delete result[existing];

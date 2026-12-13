@@ -1,7 +1,7 @@
 {
   "name": "rodas-code",
   "private": true,
-  "version": "0.9.9-3",
+  "version": "0.9.9-4",
   "type": "module",
   "scripts": {
     "setup": "npm --prefix cli ci --registry=https://registry.npmjs.org && npm --prefix desktop ci --registry=https://registry.npmjs.org",
@@ -20,5 +20,5 @@
     "registry:status": "npm --prefix cli run registry:status",
     "registry:reset": "npm --prefix cli run registry:reset"
   },
-  "displayVersion": "0.9.9.3"
+  "displayVersion": "0.9.9.4"
 }

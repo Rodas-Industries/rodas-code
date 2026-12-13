@@ -1,6 +1,6 @@
 # Rodas Code
 
-Release notes and verification for the current build: [0.9.9.3](RELEASE-NOTES-0.9.9.3.md). Run npm run release:verify on Windows to verify and package CLI and Desktop together.
+Release notes and verification for the current build: [0.9.9.4](release_notes/RELEASE_0.9.9.4.md). Run npm run release:verify on Windows to verify and package CLI and Desktop together.
 
 Rodas is an agent harness with a terminal app and a desktop preview. Both use the same agent engine, native provider integrations, tools, MCP, skills, hooks, and background daemon.
 
@@ -10,8 +10,8 @@ Both apps automatically use model-specific context windows, with discovered prov
 
 | Directory | Purpose |
 | --- | --- |
-| [cli/](cli/) | The rodas-cli npm package, currently 0.9.9.3 (npm: 0.9.9-3) |
-| [desktop/](desktop/) | Electron + React desktop preview, currently 0.9.9.3 |
+| [cli/](cli/) | The rodas-cli npm package, currently 0.9.9.4 (npm: 0.9.9-4) |
+| [desktop/](desktop/) | Electron + React desktop preview, currently 0.9.9.4 |
 | [.github/workflows/](.github/workflows/) | Checks, CLI release packaging, and desktop installer builds |
 
 ## Run from source
@@ -65,13 +65,13 @@ npm run dist:desktop
 
 dist:desktop creates an unsigned Windows installer under desktop/release/. Desktop and CLI share the same release version. Desktop is not installed globally with npm.
 
-Publishing one GitHub release tagged v0.9.9.3 builds and tests both applications. After both builds succeed, the release workflow uploads rodas-cli-0.9.9-3.tgz, SHA256SUMS, Rodas-Desktop-0.9.9.3-Setup.exe, and SHA256SUMS-desktop.txt to that same release. The CLI updater keeps its existing archive and checksum names. The workflow does not publish to npm. Future releases must update both package versions and lockfiles together with the CLI engine version; a validation script enforces this. See [CLI documentation](cli/README.md) for terminal features and registry commands.
+Publishing one GitHub release tagged v0.9.9.4 builds and tests both applications. After both builds succeed, the release workflow uploads rodas-cli-0.9.9-4.tgz, SHA256SUMS, Rodas-Desktop-0.9.9.4-Setup.exe, and SHA256SUMS-desktop.txt to that same release. The CLI updater keeps its existing archive and checksum names. The workflow does not publish to npm. Future releases must update both package versions and lockfiles together with the CLI engine version; a validation script enforces this. See [CLI documentation](cli/README.md) for terminal features and registry commands.
 
 The local registry's existing data stays at .artifacts/registry/ at repository root. Root registry scripts forward to the CLI scripts, so the existing setup remains available after the move.
 
 Run `npm run pack:cli` to create a local CLI archive under `.artifacts/packages/`. Local package archives stay out of the repository root.
 
-Version 0.9.9.3 adds 16 bundled skills, including creator guidance and 14 testing workflows. Agents can use `create_skill` to create a reusable skill after approval; full access bypasses that approval, while Plan and read-only modes deny creation. Mention `$skill-name` in a message or use Desktop’s Mention skill control. `/recap` asks the selected model to summarize saved requests, replies, changed files, verification, and next steps. It uses a separate request without tools, preserves history, and remains available during a turn. Large transcripts are bounded to fit the recap request.
+Version 0.9.9.4 adds 16 bundled skills, including creator guidance and 14 testing workflows. Agents can use `create_skill` to create a reusable skill after approval; full access bypasses that approval, while Plan and read-only modes deny creation. Mention `$skill-name` in a message or use Desktop’s Mention skill control. `/recap` asks the selected model to summarize saved requests, replies, changed files, verification, and next steps. It uses a separate request without tools, preserves history, and remains available during a turn. Large transcripts are bounded to fit the recap request.
 
 CLI 0.9.9 predates four-part release tag support. To upgrade once from that version, run:
 
