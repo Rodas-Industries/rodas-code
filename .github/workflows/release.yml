@@ -8,6 +8,7 @@ jobs:
   package:
     name: Verify and package CLI
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: cli
@@ -35,6 +36,7 @@ jobs:
   desktop:
     name: Verify and package Windows Desktop
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: desktop
@@ -54,12 +56,17 @@ jobs:
       - run: npm ci --registry=https://registry.npmjs.org
       - run: npm run check
       - run: npm test
+        timeout-minutes: 10
       - run: npm run smoke
+        timeout-minutes: 5
       - run: npm run dist
+        timeout-minutes: 15
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - run: npm run smoke:packaged
+        timeout-minutes: 5
       - run: npm run smoke:installer
+        timeout-minutes: 5
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop
@@ -69,6 +76,7 @@ jobs:
     name: Attach both applications to the same release
     needs: [package, desktop]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:

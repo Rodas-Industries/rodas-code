@@ -59,6 +59,20 @@ test('release uploads both verified apps together and preserves CLI updater asse
   assert.equal(workflow.jobs.publish.permissions.contents, 'write');
   assert.ok(!JSON.stringify(workflow).includes('npm publish'));
 });
+test('Desktop CI targets Windows and all workflow jobs have bounded execution', async () => {
+  const checks = parse(await read('.github/workflows/ci.yml'));
+  assert.equal(checks.jobs.desktop['runs-on'], 'windows-latest');
+  assert.equal(checks.jobs.desktop.strategy, undefined);
+  assert.ok(!checks.jobs.desktop.steps.some(step => step.run?.includes('xvfb')));
+  for (const path of ['.github/workflows/ci.yml', '.github/workflows/desktop.yml', '.github/workflows/release.yml']) {
+    const workflow = parse(await read(path));
+    for (const job of Object.values(workflow.jobs)) {
+      assert.ok(job['timeout-minutes'] > 0 && job['timeout-minutes'] <= 30, path);
+      for (const step of job.steps.filter(step => /^npm (?:test|run (?:smoke(?::packaged|:installer)?|dist))$/.test(step.run || '') && job.defaults?.run?.['working-directory'] === 'desktop')) assert.ok(step['timeout-minutes'] > 0, step.run);
+    }
+  }
+});
+
 test('CI and manual desktop workflows install each app from its own committed lockfile', async () => {
   for (const path of ['.github/workflows/ci.yml', '.github/workflows/desktop.yml']) {
     const workflow = parse(await read(path));
