@@ -13,3 +13,7 @@ export const thinking = await get('reasoning');
 export const skills = await get('skills');
 export const mcp = await get('mcp');
 export const updates = await get('updates');
+export const tools = await get('tools');
+export const checkpoints = await get('checkpoints');
+export const recap = await get('recap');
+export const backups = await get('backups');

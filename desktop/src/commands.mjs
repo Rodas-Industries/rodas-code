@@ -1,4 +1,9 @@
 export const commands = [
+  ['/compact', 'Compact conversation context now', 'compact'],
+  ['/recap', 'Summarize conversation and changes', 'recap'],
+  ['/backup', 'Save a verified conversation backup', 'backup'],
+  ['/diagnostics', 'Latest request diagnostics', 'status'],
+  ['/import', 'Restore a conversation backup', 'importBackup'],
   ['/mcp', 'Configure MCP servers', 'mcp'],
   ['/protocol', 'Set this model’s API protocol', 'protocol'],
   ['/model', 'Choose a model', 'model'], ['/reasoning', 'Set reasoning effort', 'reasoning'], ['/settings', 'Providers and API keys', 'settings'],

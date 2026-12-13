@@ -30,6 +30,6 @@ test('malformed successful responses retry; cancellation stops the wait immediat
   const result = await complete({ waitForRetry: async () => {}, profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'fixture', maxRetries: 1 }, history: [], system: '', fetcher: async () => ++calls === 1 ? new Response('{bad', { headers: { 'content-type': 'application/json' } }) : Response.json(answer('responses')) });
   assert.equal(result.text, 'Done ✓'); assert.equal(calls, 2);
   const controller = new AbortController(); calls = 0;
-  await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'fixture' }, history: [], system: '', signal: controller.signal, onDiagnostics: () => controller.abort(new Error('Stopped')), fetcher: async () => { calls++; return new Response('failed', { status: 400 }); } }), /Stopped|abort/i);
+  await assert.rejects(complete({ waitForRetry: async (ms, value, options) => options.signal?.throwIfAborted(), profile: { protocol: 'responses', baseUrl: 'http://fixture/v1', model: 'fixture' }, history: [], system: '', signal: controller.signal, onDiagnostics: diagnostic => { if (diagnostic.retry) controller.abort(new Error('Stopped')); }, fetcher: async () => { calls++; return new Response('failed', { status: 400 }); } }), /Stopped|abort/i);
   assert.equal(calls, 1);
 });

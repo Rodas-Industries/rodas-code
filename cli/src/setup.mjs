@@ -1,5 +1,6 @@
 import { PRESETS, PROTOCOLS, validateProfile, configPath, credentialsPath, savedKeys, upsertKey, credentialStore, saveConfig, saveCredentials, withCredentials, credentialCandidates, validateKeyName } from './config.mjs';
 import { discoverModels } from './providers.mjs';
+import { retainModelContexts } from './model-context.mjs';
 
 export async function inputDefault(ui, label, fallback = '') {
   const result = await ui.question(`  ${label}${fallback ? ui.muted(` [${fallback}]`) : ''}: `);
@@ -67,7 +68,7 @@ export async function setup(config, ui, { flags = {}, discover = discoverModels 
     ui.startSpinner('Discovering models');
     let models = [];
     try {
-      models = await discover(resolved); ui.stopSpinner();
+      models = await discover(resolved); retainModelContexts(profile, models); ui.stopSpinner();
       if (!keyboard) {
         models.slice(0, 30).forEach((model, index) => ui.info(`${index + 1}. ${model.id}`));
         if (models.length > 30) ui.info(`… ${models.length} models; type any model ID or use /model later.`);

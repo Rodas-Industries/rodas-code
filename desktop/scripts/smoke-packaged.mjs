@@ -11,7 +11,14 @@ import { answer } from '../../cli/test/helpers.mjs';
 import { listenLoopback } from '../../cli/src/loopback.mjs';
 
 if (process.platform !== 'win32') throw new Error('The packaged preview test currently targets Windows.');
-const executable = resolve('release/win-unpacked/Rodas Desktop.exe'); await access(executable);
+let executable = resolve('release/win-unpacked/Rodas Desktop.exe');
+try {
+  const latest = JSON.parse(await readFile(resolve('../.artifacts/desktop-dist-latest.json'), 'utf8'));
+  const staged = join(latest.output, 'win-unpacked/Rodas Desktop.exe');
+  await access(staged);
+  executable = staged;
+} catch {}
+await access(executable);
 const root = await mkdtemp(join(tmpdir(), 'rodas-packaged-')), previousHome = process.env.RODAS_HOME;
 const home = join(root, 'home'), desktopHome = join(root, 'desktop'), project = join(root, 'project');
 await Promise.all([mkdir(join(home, 'sessions'), { recursive: true }), mkdir(desktopHome), mkdir(project)]);
@@ -71,6 +78,10 @@ async function disconnect() {
 }
 try {
   await connect();
+  const preferences = await invoke('saveDesktopSettings', { settings: { theme: 'dim', chatFontSize: 17, updateIntervalMinutes: 5, sendShortcut: 'ctrl-enter' } });
+  assert.equal(preferences.desktopSettings.theme, 'dim');
+  await waitFor(() => evaluate('document.documentElement.dataset.theme === "dim" && getComputedStyle(document.querySelector(".composer textarea")).fontSize === "17px"'));
+  await invoke('saveAgentSettings', { provider: 'fixture', maxSteps: 7, maxRetries: 2 });
   const library = await invoke('skills'); assert.ok(library.entries.length >= 50);
   for (const name of ['html', 'css', 'javascript']) assert.ok(library.entries.some(skill => skill.name === name));
   const settings = await invoke('setReasoning', { effort: 'high' }); assert.equal(settings.reasoning.effort, 'high');
@@ -81,6 +92,11 @@ try {
   await connect();
   const resumed = await invoke('bootstrap'); assert.equal(resumed.session.id, id); assert.equal(resumed.requests.length, 1);
   assert.equal(resumed.reasoning.effort, 'high');
+  assert.equal(resumed.desktopSettings.theme, 'dim');
+  assert.equal(resumed.desktopSettings.sendShortcut, 'ctrl-enter');
+  assert.equal(resumed.desktopSettings.updateIntervalMinutes, 5);
+  assert.equal(resumed.agentSettings.maxSteps, 7);
+  assert.equal(resumed.providers.find(provider => provider.name === 'fixture').maxRetries, 2);
   await invoke('reply', { id: resumed.requests[0].id, value: 'Continue' });
   const approval = await waitFor(async () => { const state = await invoke('bootstrap'); return state.requests[0]?.kind === 'approve' && state.requests[0]; });
   await invoke('reply', { id: approval.id, value: true });
@@ -89,7 +105,7 @@ try {
   const state = await invoke('bootstrap'); assert.equal(state.session.history.at(-1).text, 'Packaged task complete.');
   const output = resolve('../.artifacts'); await mkdir(output, { recursive: true });
   const capture = await cdp('Page.captureScreenshot', { format: 'png' }); await writeFile(join(output, 'desktop-smoke-packaged.png'), Buffer.from(capture.data, 'base64'));
-  console.log('Packaged desktop smoke passed: installer app, unpacked shared engine, detached Electron daemon, process termination, reconnect, question, tool approval and saved file.');
+  console.log('Packaged desktop smoke passed: installer app, persistent Desktop and agent settings, unpacked shared engine, detached Electron daemon, process termination, reconnect, question, tool approval and saved file.');
 } finally {
   await disconnect(); await daemon.manageDaemon('stop').catch(() => {});
   server.closeAllConnections(); await new Promise(resolve => server.close(resolve));

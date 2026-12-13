@@ -88,7 +88,7 @@ for (const protocol of ['responses', 'messages', 'chat-completions']) {
       if (seen.length === 1) return Response.json({ error: { message: 'Expired credential' } }, { status: 401 });
       return Response.json(answer(protocol));
     } });
-    assert.equal(result.text, 'Done ✓'); assert.equal(seen.length, 2); assert.match(seen[1], /fixture-backup$/); assert.equal(diagnostics[0].keyFallback.to, 'backup'); assert.ok(!JSON.stringify(diagnostics).includes('fixture-primary'));
+    assert.equal(result.text, 'Done ✓'); assert.equal(seen.length, 2); assert.match(seen[1], /fixture-backup$/); assert.equal(diagnostics.find(item => item.keyFallback)?.keyFallback.to, 'backup'); assert.ok(!JSON.stringify(diagnostics).includes('fixture-primary'));
   });
 }
 test('rate-limited keys fail over promptly; an explicitly pinned key never falls back', async t => {
@@ -156,6 +156,15 @@ test('unavailable providers do not hide other providers or their configured mode
   await isolated(t); const config = fixtureConfig(); config.profiles.offline = { ...config.profiles.rodas, model: 'offline-model' };
   const catalog = await collectModels(config, { discover: async profile => { if (profile.name === 'offline') throw new Error('offline'); return [{ id: 'online-model' }]; } });
   assert.equal(catalog.errors[0].provider, 'offline'); assert.ok(catalog.models.some(model => model.id === 'online-model')); assert.ok(catalog.models.some(model => model.id === 'offline-model' && model.configured));
+});
+test('invalid provider configuration is isolated and keeps its configured model available for recovery', async t => {
+  await isolated(t);
+  const config = fixtureConfig();
+  config.profiles.broken = { protocol: 'not-a-protocol', baseUrl: 'not a url', model: 'working-model' };
+  const catalog = await collectModels(config, { discover: async profile => [{ id: profile.name + '-discovered' }] });
+  assert.ok(catalog.errors.some(item => item.provider === 'broken'));
+  assert.ok(catalog.models.some(item => item.provider === 'rodas' && item.id === 'test-model'));
+  assert.ok(catalog.models.some(item => item.provider === 'broken' && item.id === 'working-model' && item.configured));
 });
 test('interactive model picker labels providers and selects by value without a numeric question', async t => {
   await isolated(t); const config = fixtureConfig(); config.profiles.anthropic = { protocol: 'messages', baseUrl: 'https://anthropic.local/v1', model: 'shared' };

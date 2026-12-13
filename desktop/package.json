@@ -1,6 +1,6 @@
 {
   "name": "rodas-desktop",
-  "version": "0.9.9-2",
+  "version": "0.9.9-3",
   "private": true,
   "description": "Rodas Desktop preview",
   "author": "Rodas Industries",
@@ -16,10 +16,11 @@
     "start": "npm run build && node scripts/launch.mjs",
     "check": "node scripts/check.mjs",
     "test": "npm run stage && node --test test/*.test.mjs",
-    "dist": "npm run build && electron-builder --win nsis --publish never",
+    "dist": "npm run build && node scripts/dist.mjs",
     "pack": "npm run build && electron-builder --dir --publish never",
     "smoke": "npm run build && node scripts/smoke.mjs",
-    "smoke:packaged": "node scripts/smoke-packaged.mjs"
+    "smoke:packaged": "node scripts/smoke-packaged.mjs",
+    "smoke:installer": "node scripts/smoke-installer.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2"
@@ -55,15 +56,20 @@
     "win": {
       "icon": "assets/icon.ico",
       "target": "nsis",
-      "artifactName": "Rodas-Desktop-0.9.9.2-Setup.${ext}"
+      "artifactName": "Rodas-Desktop-0.9.9.3-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "allowToChangeInstallationDirectory": false,
+      "include": "installer/rodas.nsh",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerLanguages": ["en_US"],
+      "deleteAppDataOnUninstall": false,
       "perMachine": false,
       "createDesktopShortcut": true
     },
-    "buildVersion": "0.9.9.2"
+    "buildVersion": "0.9.9.3"
   },
-  "displayVersion": "0.9.9.2"
+  "displayVersion": "0.9.9.3"
 }

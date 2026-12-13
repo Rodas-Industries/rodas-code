@@ -24,6 +24,10 @@ export function validateServer(name, server) {
   if (server.cwd !== undefined && typeof server.cwd !== 'string') throw new Error('MCP cwd must be a path.');
   if (server.enabled !== undefined && typeof server.enabled !== 'boolean') throw new Error('MCP enabled must be true or false.');
   if (server.timeoutMs !== undefined && (!Number.isInteger(server.timeoutMs) || server.timeoutMs < 1000 || server.timeoutMs > 300000)) throw new Error('MCP timeoutMs must be 1000–300000.');
+  for (const value of [server.command, server.url, server.cwd, ...(server.args || []), ...Object.values(server.env || {})]) {
+    if (typeof value === 'string' && value.includes('\0')) throw new Error('MCP settings cannot contain NUL characters.');
+  }
+  if (Object.keys(server.env || {}).some(key => ['__proto__', 'constructor', 'prototype'].includes(key))) throw new Error('Invalid MCP environment variable.');
   return server;
 }
 export async function loadMcpConfig() {

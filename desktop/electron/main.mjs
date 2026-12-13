@@ -1,11 +1,11 @@
-import { app, BrowserWindow, ipcMain, dialog, safeStorage, Menu, shell } from 'electron';
-import { DesktopUpdates, DESKTOP_UPDATE_INTERVAL_MS } from './updates.mjs';
+import { app, BrowserWindow, ipcMain, dialog, safeStorage, Menu, shell, Notification } from 'electron';
+import { DesktopUpdates } from './updates.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { DesktopBackend } from './backend.mjs';
 import { KeyVault } from './vault.mjs';
-import { sessions } from './engine.mjs';
+import { sessions, backups, config } from './engine.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const page = pathToFileURL(join(root, '../dist/index.html')).href;
@@ -58,12 +58,45 @@ else {
       if (!backend.session) throw new Error('Open a conversation first.');
       const snapshot = structuredClone(backend.session);
       const choice = await dialog.showSaveDialog(window, { title: 'Export conversation', defaultPath: join(snapshot.cwd, 'rodas-' + snapshot.id.slice(0, 8) + '.md'), filters: [{ name: 'Markdown', extensions: ['md'] }] });
-      if (!choice.canceled) await writeFile(choice.filePath, sessions.sessionMarkdown(snapshot), { mode: 0o600 });
+      const secrets = Object.keys(backend.config.profiles).flatMap(name => config.savedKeys(backend.config, name).map(key => key.value));
+      if (!choice.canceled) await writeFile(choice.filePath, sessions.sessionMarkdown(snapshot, { secrets }), { mode: 0o600 });
       return { path: choice.canceled ? null : choice.filePath };
+    }
+    if (action === 'backup') {
+      if (!backend.session) throw new Error('Open a conversation first.');
+      const snapshot = structuredClone(backend.session);
+      const secrets = Object.keys(backend.config.profiles).flatMap(name => config.savedKeys(backend.config, name).map(key => key.value));
+      const backup = await backups.conversationBackup(snapshot, { secrets });
+      const choice = await dialog.showSaveDialog(window, { title: 'Back up conversation', defaultPath: 'rodas-' + snapshot.id.slice(0, 8) + '.json', filters: [{ name: 'Rodas conversation backup', extensions: ['json'] }] });
+      if (!choice.canceled) await writeFile(choice.filePath, JSON.stringify(backup, null, 2) + '\n', { mode: 0o600 });
+      return { path: choice.canceled ? null : choice.filePath };
+    }
+    if (action === 'importBackup') {
+      const choice = await dialog.showOpenDialog(window, { title: 'Restore conversation backup', properties: ['openFile'], filters: [{ name: 'Rodas conversation backup', extensions: ['json'] }] });
+      if (choice.canceled) return backend.view();
+      const backup = await backups.readBackup(choice.filePaths[0]);
+      return backend.enqueue(async () => {
+        const session = await backups.importBackup(backup, backend.project || backend.chatWorkspace);
+        if (!backend.project) { session.chatOnly = true; await sessions.saveSession(session); }
+        await backend.openSession({ id: session.id });
+        return backend.view();
+      });
     }
     return backend.dispatch(action, args);
   });
   backend.on('state', state => { if (window && !window.isDestroyed()) window.webContents.send('rodas:state', state); });
+  backend.on('notification', message => {
+    const settings = backend.settings();
+    if (quitting || !window || window.isDestroyed() || !Notification.isSupported() || (settings.notifyOnlyUnfocused && window.isFocused())) return;
+    if (message.kind === 'completion' ? !settings.completionNotifications : !settings.attentionNotifications) return;
+    const notification = new Notification({ title: message.title, body: message.body, silent: true });
+    notification.on('click', () => {
+      if (!window || window.isDestroyed()) return;
+      if (window.isMinimized()) window.restore();
+      window.show(); window.focus();
+    });
+    notification.show();
+  });
   function createWindow() {
     window = new BrowserWindow({
       width: 1440, height: 940, minWidth: 980, minHeight: 680, show: false,
@@ -79,10 +112,14 @@ else {
     window.loadURL(page);
   }
   updater = new DesktopUpdates({ home: userData, openInstaller: async path => { const error = await shell.openPath(path); if (error) throw new Error(error); app.quit(); }, onChange: state => { backend.update = state; backend.changed(); } });
+  const syncUpdateSettings = () => { updater.intervalMs = backend.settings().updateIntervalMinutes * 60000; };
+  syncUpdateSettings();
+  backend.on('settings', syncUpdateSettings);
   createWindow();
   if (app.isPackaged && !process.env.RODAS_DESKTOP_SMOKE && !process.env.RODAS_DESKTOP_HOME) {
-    window.webContents.once('did-finish-load', () => { updater.check().catch(() => {}); });
-    updateTimer = setInterval(() => { if (updater.state.status !== 'downloading' && updater.state.status !== 'installing') updater.check().catch(() => {}); }, DESKTOP_UPDATE_INTERVAL_MS);
+    const checkUpdates = () => { if (backend.settings().automaticUpdateChecks && updater.state.status !== 'downloading' && updater.state.status !== 'installing') updater.check().catch(() => {}); };
+    window.webContents.once('did-finish-load', checkUpdates);
+    updateTimer = setInterval(checkUpdates, 60000);
     updateTimer.unref();
   }
   app.on('activate', () => { if (!window) createWindow(); });
@@ -93,4 +130,4 @@ else {
     backend.close().finally(() => app.quit());
   });
 }
-export const runtime = () => ({ window, backend });
+export const runtime = () => ({ window, backend, updater });

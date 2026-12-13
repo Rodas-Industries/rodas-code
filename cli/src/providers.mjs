@@ -1,6 +1,9 @@
 import { endpoint, headers, credentialCandidates, DEFAULT_MAX_RETRIES, validateMaxRetries } from './config.mjs';
+import { contextMetadata } from './model-context.mjs';
+import { interruptedTurn } from './interrupted.mjs';
+import { redact } from './diagnostics.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { reasoningText } from './reasoning.mjs';
+import { reasoningText, reasoningSeparator } from './reasoning.mjs';
 import { reasoningSetting, messagesReasoning, reasoningMetadata, validateReasoningSelection } from './reasoning-config.mjs';
 import { isGemini, geminiEndpoint, buildGeminiRequest, normalizeGemini, normalizeInteractions, GeminiContentStream, GeminiInteractionStream } from './gemini.mjs';
 
@@ -120,15 +123,36 @@ export function normalize(protocol, data, usage) {
   return { text: message.content || message.refusal || '', native: message, calls: (message.tool_calls || []).map(b => ({ id: b.id, name: b.function.name, arguments: parsedArguments(b.function.arguments, b.function.name) })), usage: usage || data.usage, truncated: choice.finish_reason === 'length' };
 }
 export async function complete(options) {
+  const secrets = credentialCandidates(options.profile).map(item => item.key);
+  const report = options.onDiagnostics;
+  options = { ...options, onDiagnostics: diagnostic => report?.(redact(diagnostic, secrets)) };
   const maxRetries = options.profile.maxRetries ?? DEFAULT_MAX_RETRIES;
   validateMaxRetries(maxRetries);
+  const history = [...options.history];
   for (let attempt = 0; ; attempt++) {
     options.signal?.throwIfAborted();
+    const started = Date.now();
+    options.onDiagnostics?.({ request: { provider: options.profile.name, model: options.profile.model, protocol: options.profile.protocol, attempt: attempt + 1, maxRetries, startedAt: new Date(started).toISOString() } });
+    let text = '', thinking = '';
     try {
-      const result = await completeAttempt({ ...options, profile: { ...options.profile, maxRetries: 0 } });
+      const result = await completeAttempt({ ...options, history, profile: { ...options.profile, maxRetries: 0 },
+        onText: delta => { text += delta; options.onText?.(delta); },
+        onThinking: delta => { thinking += delta; options.onThinking?.(delta); },
+      });
+      options.onDiagnostics?.({ responseShape: { textChars: result.text?.length || 0, thinkingChars: thinking.length, toolCalls: result.calls.length, truncated: !!result.truncated, usage: result.usage, outputTypes: Array.isArray(result.native) ? result.native.map(item => item.type) : undefined } });
       if (result.truncated) throw new Error('Model output reached its token limit. Increase maxTokens if retries cannot complete the response.');
+      if (!result.text?.trim() && !result.calls.length) throw new Error(thinking ? 'The provider stopped after thinking without returning an answer or tool calls. Received thinking is saved as an interrupted draft.' : 'The model returned no text or tool calls.');
+      options.onDiagnostics?.({ requestFinished: { attempt: attempt + 1, elapsedMs: Date.now() - started } });
       return result;
     } catch (error) {
+      error.message = redact(error.message, secrets);
+      options.onDiagnostics?.({ requestError: { message: error.message, status: error.status, requestId: error.requestId, attempt: attempt + 1, elapsedMs: Date.now() - started } });
+      if (text || thinking) {
+        const turn = interruptedTurn({ text, thinking, attempt: attempt + 1, at: new Date().toISOString(), model: options.profile.model, provider: options.profile.name, protocol: options.profile.protocol }, error.message);
+        await options.onInterrupted?.(turn);
+        history.push(turn);
+        options.onDiagnostics?.({ interruptedResponse: turn.interruptedResponse });
+      }
       if (options.signal?.aborted || attempt >= maxRetries) throw error;
       const delayMs = retryDelay(error.retryAfter, attempt);
       options.onDiagnostics?.({ resetOutput: true, retry: { attempt: attempt + 1, maxRetries, delayMs, status: error.status } });
@@ -137,14 +161,19 @@ export async function complete(options) {
   }
 }
 async function completeAttempt({ profile, history, tools = [], system, signal, onText = () => {}, onThinking = () => {}, onActivity = () => {}, onDiagnostics = () => {}, fetcher = fetch }) {
-  let phase, thinkingSeen = false, thinkingSection;
+  let phase, thinkingSeen = false, thinkingSection, thinkingBody = '';
   const activity = next => { if (phase !== next) { phase = next; onActivity(next); } };
   const thought = (text, section) => {
     activity('Thinking');
     if (typeof text !== 'string' || !text) return;
-    if (thinkingSeen && section !== undefined && thinkingSection !== undefined && section !== thinkingSection) onThinking('\n\n');
+    if (thinkingSeen && section !== undefined && thinkingSection !== undefined && section !== thinkingSection) {
+      const separator = reasoningSeparator(thinkingBody, text);
+      thinkingBody += separator;
+      onThinking(separator);
+    }
     thinkingSeen = true;
     if (section !== undefined) thinkingSection = section;
+    thinkingBody += text;
     onThinking(text);
   };
   const output = onText;
@@ -173,6 +202,7 @@ async function completeAttempt({ profile, history, tools = [], system, signal, o
     response = await send();
   }
   onDiagnostics({ requestId: response.headers.get('x-rodas-request-id') || response.headers.get('x-request-id'), omitted: response.headers.get('x-rodas-omitted-fields') });
+  onDiagnostics({ response: { status: response.status, contentType: response.headers.get('content-type') } });
   if (!response.headers.get('content-type')?.includes('text/event-stream')) {
     const data = await response.json();
     if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
@@ -192,6 +222,7 @@ async function completeAttempt({ profile, history, tools = [], system, signal, o
   }
   let done = false, usage, finishReason, responseData;
   const blocks = [], partial = new Map(), calls = new Map();
+  const completedResponseItems = new Map();
   const chat = { role: 'assistant', content: '' };
   for await (const event of sse(response.body)) {
     if (event.data === '[DONE]') { done = true; break; }
@@ -216,6 +247,7 @@ async function completeAttempt({ profile, history, tools = [], system, signal, o
       if (data.type === 'message_delta') { usage = { ...usage, ...data.usage }; finishReason = data.delta?.stop_reason; }
       if (data.type === 'message_stop') { done = true; break; }
     } else if (profile.protocol === 'responses') {
+      if (data.type === 'response.output_item.done' && data.item) completedResponseItems.set(data.output_index ?? data.item.id, data.item);
       if (data.type === 'response.output_item.added' && data.item?.type === 'reasoning') activity('Thinking');
       if (data.type === 'response.reasoning_summary_text.delta' || data.type === 'response.reasoning_text.delta') {
         const section = JSON.stringify([data.item_id ?? data.output_index ?? 0, data.summary_index ?? data.content_index ?? 0]);
@@ -244,9 +276,16 @@ async function completeAttempt({ profile, history, tools = [], system, signal, o
       }
     }
   }
-  if (!done) throw new Error('The API stream ended before completion. Partial output was not added to the conversation; retry the turn.');
+  if (!done) throw new Error('The API stream ended before completion. Received output is saved as an interrupted draft.');
   if (profile.protocol === 'messages') { for (const [index, json] of partial) blocks[index].input = parsedArguments(json, blocks[index].name); return finish(normalize('messages', { content: blocks.filter(Boolean), stop_reason: finishReason }, usage)); }
-  if (profile.protocol === 'responses') { if (!responseData) throw new Error('Responses stream did not include a completed response.'); return finish(normalize('responses', responseData)); }
+  if (profile.protocol === 'responses') {
+    if (!responseData) throw new Error('Responses stream did not include a completed response.');
+    if (!responseData.output?.length && completedResponseItems.size) {
+      responseData = { ...responseData, output: [...completedResponseItems.entries()].sort(([a], [b]) => typeof a === 'number' && typeof b === 'number' ? a - b : 0).map(([, item]) => item) };
+      onDiagnostics({ compatibility: 'responses.completed_output', recoveredItems: responseData.output.length });
+    }
+    return finish(normalize('responses', responseData));
+  }
   if (calls.size) chat.tool_calls = [...calls.entries()].sort((a, b) => a[0] - b[0]).map(([, value]) => value);
   return finish(normalize('chat-completions', { choices: [{ message: chat, finish_reason: finishReason }] }, usage));
 }
@@ -263,9 +302,10 @@ export async function discoverModels(profile, { signal, fetcher = fetch } = {}) 
       if (isGemini(profile.protocol) && Array.isArray(model.supportedGenerationMethods) && !model.supportedGenerationMethods.some(method => ['generateContent', 'streamGenerateContent', 'interactions', 'createInteraction'].includes(method))) continue;
       let id = model.id || model.name;
       const reasoningCapabilities = reasoningMetadata(model);
+        const context = contextMetadata(model);
       if (typeof id === 'string') {
         if (isGemini(profile.protocol)) id = id.replace(/^models\//, '');
-        collected.set(id, { id, label: model.displayName || model.display_name || id, ownedBy: model.owned_by, ...(reasoningCapabilities ? { reasoningCapabilities } : {}), ...(isGemini(profile.protocol) ? { inputTokenLimit: model.inputTokenLimit, outputTokenLimit: model.outputTokenLimit } : {}) });
+          collected.set(id, { id, label: model.displayName || model.display_name || id, ownedBy: model.owned_by, ...(reasoningCapabilities ? { reasoningCapabilities } : {}), ...(context || {}), ...(isGemini(profile.protocol) ? { inputTokenLimit: model.inputTokenLimit, outputTokenLimit: model.outputTokenLimit } : {}) });
       }
     }
     if (isGemini(profile.protocol)) {

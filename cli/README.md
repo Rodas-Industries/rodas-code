@@ -1,5 +1,7 @@
 # Rodas CLI
 
+Version 0.9.9.3 saves interrupted responses before retry, checkpoints incoming text while streaming, and recovers saved drafts after a process failure. Use /diagnostics to inspect the latest request and /backup path.json to save a verified conversation backup. Restore with /import path.json; it creates a new conversation with approvals enabled. Backups include archives and file checkpoints, but are not encrypted. See the repository release notes for verification and recovery limits.
+
 ## The Rodas CLI is in beta
 
 Rodas is a terminal coding agent with file editing, shell tools, MCP, and persistent conversations. It supports **Anthropic Messages**, **OpenAI Responses**, **Chat Completions**, and **Google Gemini** natively, including connections through **Rodas Router**.
@@ -334,7 +336,11 @@ Configuration is JSON in `~/.rodas/config.json`; saved API keys live in the sepa
 
 ## Agent tools and permissions
 
+Context windows are selected automatically by model, including Gemini 4 Neon/Hydrogen/Carbon, GPT 6.1 Sol and 6.2 Sol/Astra, Claude, and supported OpenAI, Gemini, Qwen, Mistral, DeepSeek and Llama models. Limits discovered from a provider's model catalog take precedence over bundled defaults and persist separately for each provider and model. Your explicit `contextWindow` setting overrides both; unknown models use the 128,000-token fallback. `/context` shows the source of the selected limit. Output tokens are reserved and any separate provider input cap is respected before applying the 80% compaction threshold. Refresh `/model` to pick up changed provider metadata.
+
 The harness provides `list_files`, `read_file`, `search_files` (literal text), `write_file`, `edit_file` (exact unique replacement), and `run_command`. The model invokes these tools; Rodas validates arguments, enforces permissions, executes calls sequentially, and sends native tool results back to the API.
+
+Agents can use `start_background` for independent shell commands, file reads/searches, web searches, and connected MCP tools. It returns a task ID immediately after required permissions are resolved, letting the agent continue other work. `background_status` lists tasks or reads one task's status/output, with an optional wait of up to 10 seconds; `cancel_background` stops a task. Shell output is available while running and cancellation terminates the process tree. Completed results reach the agent between steps and remain in the saved conversation. There are at most eight running tasks per turn. Tasks finish or are cancelled before the turn ends, and follow the active daemon turn through UI detach/reconnect. File edits, questions, skills, and delegation cannot be backgrounded. Existing timeouts and Plan restrictions still apply. MCP cancellation cannot undo actions already performed by an external service.
 
 | Mode | Read files | Write files | Shell commands |
 | --- | --- | --- | --- |

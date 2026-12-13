@@ -9,7 +9,7 @@ import { config, sessions, daemon, locks, mcp } from '../electron/engine.mjs';
 import { server, answer, event } from '../../cli/test/helpers.mjs';
 const { toolName } = mcp;
 
-for (const chatOnly of [true, false]) test('desktop calls configured HTTP MCP tools with projectless chat ' + chatOnly, async t => {
+for (const chatOnly of [true, false]) for (const background of [false, true]) test('desktop calls configured HTTP MCP tools with projectless chat ' + chatOnly + ', background ' + background, async t => {
   let calls = 0, requests = 0;
   const mcpUrl = await server(t, (req, res, message) => {
     if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
@@ -20,7 +20,8 @@ for (const chatOnly of [true, false]) test('desktop calls configured HTTP MCP to
   const baseUrl = await server(t, (_req, res, body) => {
     assert.ok(body.tools.some(tool => tool.name === toolName('fixture', 'echo')));
     assert.equal(body.tools.some(tool => tool.name === 'read_file'), !chatOnly);
-    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', ++requests === 1 ? { tool: { name: toolName('fixture', 'echo'), arguments: { text: 'Hello' } } } : { text: 'MCP worked' })));
+    const tool = background ? { name: 'start_background', arguments: { tool: toolName('fixture', 'echo'), arguments_json: JSON.stringify({ text: 'Hello' }) } } : { name: toolName('fixture', 'echo'), arguments: { text: 'Hello' } };
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', ++requests === 1 ? { tool } : { text: 'MCP worked' })));
   });
   const { backend } = await fixture(t, { baseUrl, confirm: async () => true });
   if (chatOnly) await backend.dispatch('useChatWorkspace');
@@ -28,8 +29,14 @@ for (const chatOnly of [true, false]) test('desktop calls configured HTTP MCP to
   await backend.dispatch('mcp', { action: 'save', name: 'fixture', server: { url: mcpUrl + '/mcp' } });
   await backend.dispatch('send', { text: 'Use MCP' });
   await waitFor(() => backend.status === 'complete' || backend.status === 'error');
-  assert.equal(backend.error || '', ''); assert.equal(calls, 1); assert.equal(requests, 2);
-  assert.ok(backend.session.history.some(turn => turn.role === 'tool' && turn.text === 'MCP result'));
+  assert.equal(backend.error || '', ''); assert.equal(calls, 1);
+  if (background) {
+    assert.ok(requests >= 2);
+    assert.ok(publicSession(backend.session).history.some(turn => turn.backgroundReports?.[0]?.result.text === 'MCP result'));
+  } else {
+    assert.equal(requests, 2);
+    assert.ok(backend.session.history.some(turn => turn.role === 'tool' && turn.text === 'MCP result'));
+  }
 });
 
 const waitFor = async predicate => {
@@ -42,6 +49,29 @@ const encryption = {
   encryptString: value => Buffer.from(value).map(byte => byte ^ 173),
   decryptString: value => Buffer.from(value).map(byte => byte ^ 173).toString(),
 };
+test('manual compaction uses the daemon and preserves the visible transcript without continuing the task', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (_req, res) => {
+    requests++;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(answer('responses', { text: 'User requested cats. Work remains in progress.' })));
+  });
+  const { backend } = await fixture(t, { baseUrl });
+  await assert.rejects(backend.dispatch('compact'), /No conversation/);
+  await backend.dispatch('newSession');
+  backend.session.history = [{ role: 'user', text: 'Add cats. '.repeat(500) }, { role: 'assistant', text: 'Reviewing the files. '.repeat(300) }];
+  const original = publicSession(backend.session).history.map(turn => turn.text);
+  await sessions.saveSession(backend.session);
+  backend.status = 'running';
+  await assert.rejects(backend.dispatch('compact'), /current turn/);
+  backend.status = 'idle';
+  await backend.dispatch('compact');
+  await waitFor(() => backend.status === 'complete' || backend.status === 'error');
+  assert.equal(backend.error || '', '');
+  assert.equal(requests, 1);
+  assert.equal(backend.session.compactions.length, 1);
+  assert.deepEqual(publicSession(backend.session).history.map(turn => turn.text), original);
+});
 async function fixture(t, { baseUrl = 'http://127.0.0.1:1/v1', protocol = 'responses', confirm = async () => false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'rodas-desktop-')), previous = process.env.RODAS_HOME;
   process.env.RODAS_HOME = join(root, 'home');
@@ -57,6 +87,112 @@ async function fixture(t, { baseUrl = 'http://127.0.0.1:1/v1', protocol = 'respo
   });
   return { root, project, backend, vault };
 }
+
+test('Desktop preferences persist, apply safe new-conversation defaults, and reset independently', async t => {
+  const { backend, root, vault } = await fixture(t, { confirm: async () => true });
+  await backend.dispatch('newSession');
+  await backend.dispatch('setPermission', { permission: 'full-access' });
+  const id = backend.session.id;
+  await backend.dispatch('saveDesktopSettings', { settings: { theme: 'light', chatFontSize: 18, sendShortcut: 'ctrl-enter', defaultMode: 'plan', defaultPermission: 'read-only', updateIntervalMinutes: 5 } });
+  assert.equal(backend.session.permission, 'full-access');
+  assert.equal(backend.session.id, id);
+  const persisted = await readFile(join(root, 'desktop.json'), 'utf8');
+  await assert.rejects(backend.dispatch('saveDesktopSettings', { settings: { theme: 'dim', defaultPermission: 'full-access' } }), /defaultPermission/);
+  assert.equal(await readFile(join(root, 'desktop.json'), 'utf8'), persisted);
+  await backend.close();
+  const reopened = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => reopened.close());
+  await reopened.initialize();
+  assert.equal(reopened.session.id, id);
+  assert.equal(reopened.session.permission, 'full-access');
+  assert.equal(reopened.view().desktopSettings.theme, 'light');
+  assert.equal(reopened.view().desktopSettings.sendShortcut, 'ctrl-enter');
+  await reopened.dispatch('newSession');
+  assert.equal(reopened.session.taskMode, 'plan');
+  assert.equal(reopened.session.permission, 'read-only');
+  assert.equal(reopened.session.subagentPermission, 'disabled');
+  const current = reopened.session.id, profile = structuredClone(reopened.config.profiles);
+  await reopened.dispatch('saveDesktopSettings', { reset: true });
+  assert.equal(reopened.settings().theme, 'dark');
+  assert.equal(reopened.session.id, current);
+  assert.equal(reopened.session.permission, 'read-only');
+  assert.deepEqual(reopened.config.profiles, profile);
+});
+
+test('disabling conversation restoration leaves saved history available to open manually', async t => {
+  const { backend, root, vault } = await fixture(t);
+  await backend.dispatch('newSession');
+  const id = backend.session.id;
+  await backend.dispatch('saveDesktopSettings', { settings: { restoreConversation: false } });
+  await backend.close();
+  const reopened = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault }); t.after(() => reopened.close());
+  await reopened.initialize();
+  assert.equal(reopened.session, undefined);
+  assert.ok(reopened.index.some(item => item.id === id));
+  await reopened.dispatch('openSession', { id });
+  assert.equal(reopened.session.id, id);
+});
+
+test('agent settings validate atomically and persist shared provider limits without changing history', async t => {
+  const { backend } = await fixture(t);
+  await backend.dispatch('newSession');
+  const history = structuredClone(backend.session.history), id = backend.session.id;
+  const before = await config.loadConfig();
+  for (const patch of [{ maxSteps: 0 }, { maxRetries: 21 }, { requestTimeoutMs: 999 }, { maxTokens: 10000, contextWindow: 9000 }, { contextWindow: 4096 }, { unexpected: true }, { provider: 'missing' }]) {
+    await assert.rejects(backend.dispatch('saveAgentSettings', { provider: 'fixture', ...patch }));
+    assert.deepEqual(await config.loadConfig(), before);
+  }
+  await backend.dispatch('saveAgentSettings', { provider: 'fixture', maxSteps: 42, maxRetries: 8, maxTokens: 16384, contextWindow: 131072, requestTimeoutMs: 120000 });
+  assert.equal(backend.view().agentSettings.maxSteps, 42);
+  const provider = backend.view().providers.find(item => item.name === 'fixture');
+  for (const [key, value] of Object.entries({ maxRetries: 8, maxTokens: 16384, contextWindow: 131072, requestTimeoutMs: 120000 })) assert.equal(provider[key], value);
+  assert.equal((await config.loadConfig()).profiles.fixture.maxTokens, 16384);
+  assert.equal(backend.session.id, id);
+  assert.deepEqual(backend.session.history, history);
+  await backend.dispatch('saveAgentSettings', { maxSteps: null, maxRetries: null, maxTokens: null, contextWindow: null, requestTimeoutMs: null });
+  assert.equal(backend.view().agentSettings.maxSteps, 30);
+  assert.equal(backend.config.profiles.fixture.maxRetries, undefined);
+});
+
+test('desktop recap handles an empty conversation without contacting its offline provider', async t => {
+  const { backend } = await fixture(t);
+  await backend.dispatch('newSession');
+  const before = structuredClone(backend.session.history);
+  const result = await backend.dispatch('recap');
+  assert.equal(result.text, 'Nothing to recap yet. Send a message first.');
+  assert.deepEqual(backend.session.history, before);
+});
+
+test('desktop attachments reach the provider as exact file references without embedding contents', async t => {
+  let prompt;
+  const baseUrl = await server(t, (_req, res, body) => {
+    prompt = JSON.stringify(body.input);
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer('responses', { text: 'Reviewed.' })));
+  });
+  const { backend, project } = await fixture(t, { baseUrl });
+  await writeFile(join(project, 'review.js'), 'ATTACHMENT_CONTENT_NOT_EMBEDDED');
+  await backend.dispatch('send', { text: 'Review this file.', attachments: ['review.js'] });
+  await waitFor(() => backend.status === 'complete');
+  assert.match(prompt, /review\.js/);
+  assert.match(prompt, /absolutePath/);
+  assert.doesNotMatch(prompt, /ATTACHMENT_CONTENT_NOT_EMBEDDED/);
+  await assert.rejects(backend.dispatch('send', { text: 'Review', attachments: ['../outside'] }), /outside/);
+});
+
+test('desktop checkpoint restore requires confirmation and preserves newer file edits', async t => {
+  const { backend, project } = await fixture(t, { confirm: async () => true });
+  await backend.dispatch('newSession');
+  const { checkpoints } = await import('../electron/engine.mjs');
+  const store = new checkpoints.CheckpointStore({ session: backend.session, cwd: project, persist: value => sessions.saveSession(value) });
+  await writeFile(join(project, 'undo.txt'), 'before');
+  const id = await store.capture('undo.txt', 'before', 'after');
+  await writeFile(join(project, 'undo.txt'), 'after'); await store.committed(id);
+  await backend.dispatch('restoreCheckpoint', { id });
+  assert.equal(await readFile(join(project, 'undo.txt'), 'utf8'), 'before');
+  const second = await store.capture('undo.txt', 'before', 'after');
+  await writeFile(join(project, 'undo.txt'), 'newer'); await store.committed(second);
+  await assert.rejects(backend.dispatch('restoreCheckpoint', { id: second }), /changed/);
+  assert.equal(await readFile(join(project, 'undo.txt'), 'utf8'), 'newer');
+});
 test('chat without a project sends, resumes, and persists alongside project conversations', async t => {
   const baseUrl = await server(t, (_req, res, body) => {
     assert.ok(!body.tools.some(tool => tool.name === 'read_file'));
@@ -103,6 +239,23 @@ test('desktop deferred questions survive reconnect, allow independent work, and 
   await waitFor(() => backend.status === 'complete' || backend.status === 'error');
   assert.equal(backend.error, ''); assert.equal(receivedAnswer, true); assert.equal(requests, 3);
   assert.match(backend.session.history.find(turn => turn.role === 'user' && turn.text.includes('Answer to question')).text, /Mint/);
+});
+
+test('providers can be deleted with confirmation, their desktop and CLI keys are removed, and another model remains available', async t => {
+  let accepted = false;
+  const { backend, root, vault } = await fixture(t, { confirm: async () => accepted });
+  await backend.dispatch('saveProvider', { name: 'second', label: 'Second', baseUrl: 'https://second.test/v1', protocol: 'responses', model: 'second-model', apiKey: 'second-secret', makeDefault: true });
+  assert.equal((await vault.entries()).second.default, 'second-secret');
+  await backend.dispatch('deleteProvider', { name: 'second' });
+  assert.ok(backend.config.profiles.second);
+  accepted = true;
+  await backend.dispatch('deleteProvider', { name: 'second' });
+  assert.equal(Object.hasOwn(backend.config.profiles, 'second'), false);
+  assert.equal((await vault.entries()).second, undefined);
+  assert.equal(backend.config.activeProfile, 'fixture');
+  assert.equal((await config.loadConfig()).credentials.profiles.second, undefined);
+  assert.ok(backend.config.profiles.fixture.model === 'test-model');
+  assert.ok(!JSON.stringify(await readFile(join(root, 'home', 'config.json'), 'utf8')).includes('second-secret'));
 });
 
 test('desktop MCP settings validate, persist, toggle and remove shared servers without exposing environment secrets', async t => {
@@ -624,4 +777,34 @@ for (const protocol of ['responses', 'messages', 'chat-completions', 'gemini', '
   assert.equal(backend.view().session.history.at(-1).model, 'test-model'); assert.equal(backend.view().session.history.at(-1).provider, 'fixture');
   const saved = await readFile(join(config.dataDir(), 'sessions', backend.session.id + '.json'), 'utf8');
   assert.equal(saved.includes('desktop-runtime-secret'), false);
+});
+test('Desktop interrupted response survives retry, restart and transcript grouping', async t => {
+  let requests = 0;
+  const baseUrl = await server(t, (_req, res) => {
+    requests++;
+    if (requests === 1) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(event('response.reasoning_summary_text.delta', { delta: 'Saved thinking draft' }) + event('response.output_text.delta', { delta: 'Saved response draft' }));
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(answer('responses', { text: 'Recovered final answer' })));
+    }
+  });
+  const { backend, root, vault } = await fixture(t, { baseUrl });
+  await backend.dispatch('configure', { key: 'maxRetries', value: 1 });
+  await backend.dispatch('send', { text: 'Keep partial output' });
+  await waitFor(() => backend.status === 'complete' || backend.status === 'error');
+  assert.equal(backend.status, 'complete', backend.error);
+  assert.equal(requests, 2);
+  const view = backend.view();
+  const draft = view.session.history.find(turn => turn.interruptedResponse);
+  assert.equal(draft.interruptedResponse.text, 'Saved response draft');
+  assert.equal(draft.interruptedResponse.thinking, 'Saved thinking draft');
+  assert.equal(view.session.history.filter(turn => turn.interruptedResponse).length, 1);
+  assert.equal(view.session.history.at(-1).text, 'Recovered final answer');
+  await backend.close();
+  const restored = new DesktopBackend({ statePath: join(root, 'desktop.json'), vault });
+  t.after(() => restored.close());
+  await restored.initialize();
+  assert.equal(restored.view().session.history.find(turn => turn.interruptedResponse).interruptedResponse.text, 'Saved response draft');
 });

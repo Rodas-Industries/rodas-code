@@ -20,7 +20,7 @@ const excluded = new Set(['node_modules', '.git', '.rodas', 'dist', 'build', 'ta
 const envTemplateName = name => /^\.env(?:\.[a-z0-9_-]+)*\.(?:example|sample|template)$/i.test(name);
 const secretName = name => /^\.env(?:$|\.)/i.test(name) && !envTemplateName(name) || /^(?:id_rsa|id_ed25519|(?:credentials|mcp-secrets)(?:\..*)?)$/i.test(name) || /\.(?:pem|key|p12|pfx)$/i.test(name);
 export const limitText = (text, limit = 24000) => text.length > limit ? text.slice(0, limit) + `\n[truncated: ${text.length - limit} more characters]` : text;
-function validateArguments(name, args) {
+export function validateArguments(name, args) {
   const definition = TOOL_DEFINITIONS.find(tool => tool.name === name);
   if (!definition) throw new Error(`Unknown tool: ${name}`);
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be an object.');
@@ -32,11 +32,12 @@ function validateArguments(name, args) {
   if (Object.keys(args).some(key => !Object.hasOwn(definition.parameters.properties, key))) throw new Error('Unexpected tool argument.');
 }
 export class WorkspaceTools {
-  constructor({ cwd, mode = 'ask', getMode, checkpoints, approve = async () => false, signal, onPermissionStart = () => {}, onPermissionEnd = () => {}, beforePermission = async () => {}, webSearch = searchWeb }) {
+  constructor({ cwd, mode = 'ask', getMode, checkpoints, approve = async () => false, signal, onPermissionStart = () => {}, onPermissionEnd = () => {}, beforePermission = async () => {}, webSearch = searchWeb, onCommandOutput }) {
     if (!['ask', 'read-only', 'auto-edit', 'full-access'].includes(mode)) throw new Error('Unknown permission mode.');
     this.cwd = resolve(cwd); this.mode = mode; this.approve = approve; this.signal = signal; this.onPermissionStart = onPermissionStart; this.onPermissionEnd = onPermissionEnd;
     this.getMode = getMode || (() => this.mode); this.checkpoints = checkpoints; this.beforePermission = beforePermission;
     this.webSearch = webSearch;
+    this.onCommandOutput = onCommandOutput;
   }
   async path(path, { writing = false } = {}) {
     if (!path || path.includes('\0') || /(?:^|[\\/])(?:\.git|\.rodas)(?:[\\/]|$)/i.test(path)) throw new Error('This path is protected.');
@@ -157,7 +158,7 @@ export class WorkspaceTools {
       }
       if (name === 'run_command') {
         await this.permit('shell', `  Workspace: ${this.cwd}\n  ${args.command}\n  Shell commands have host access and are not sandboxed.`);
-        return await runCommand(args.command, { cwd: this.cwd, timeout: args.timeout_ms, signal: this.signal });
+        return await runCommand(args.command, { cwd: this.cwd, timeout: args.timeout_ms, signal: this.signal, onOutput: this.onCommandOutput });
       }
       if (checkpoint) {
         try { await this.checkpoints.committed(checkpoint); }
@@ -171,13 +172,18 @@ function preview(path, before, after) {
   const change = fileChange(path, before, after);
   return `  ${path} (+${change.added} -${change.removed})\n` + limitText(changePreview(change, 60).map(line => '  ' + line[0] + ' ' + line.slice(1)).join('\n'), 6000);
 }
-export async function runCommand(command, { cwd, timeout = 30000, signal } = {}) {
+export async function runCommand(command, { cwd, timeout = 30000, signal, onOutput } = {}) {
   signal?.throwIfAborted();
   return new Promise((resolvePromise, reject) => {
     const windows = process.platform === 'win32';
     const child = spawn(windows ? 'powershell.exe' : '/bin/sh', windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command], { cwd, windowsHide: true, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '', stopped = '';
-    const append = data => { if (output.length < 24000) output += data.toString().slice(0, 24000 - output.length); };
+    const append = data => {
+      if (output.length >= 24000) return;
+      const text = data.toString().slice(0, 24000 - output.length);
+      output += text;
+      onOutput?.(text);
+    };
     const stop = reason => {
       if (stopped) return; stopped = reason;
       if (windows && child.pid) {

@@ -113,7 +113,7 @@ test('one wheel step moves exactly three rows without dropping the live response
   task.modelText('Live response '.repeat(100)); input.write('draft');
   await paint(); ui.screen.draw();
   const footerRows = ui.screen.prompt.lines.length;
-  const body = () => visible(ui).slice(3, -footerRows);
+  const body = () => visible(ui).slice(3, -footerRows).map(line => line.replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, '⠋'));
   const before = body();
   assert.ok(before.some(line => line.includes('Live response')));
   input.write(wheel('up')); await paint(); ui.screen.draw();

@@ -16,10 +16,10 @@ import { listenLoopback } from './loopback.mjs';
 const daemonLeaseId = '00000000-0000-4000-8000-000000000009';
 const leases = new SessionLeases(), tasks = new Map(), token = randomBytes(32).toString('hex');
 const startingTasks = new Set();
-const callbacks = ['onText', 'onThinking', 'onActivity', 'onTool', 'onResult', 'onDiagnostics', 'onPermissionStart', 'onPermissionEnd', 'onStep', 'onMcpStatus', 'onCompact', 'onContext', 'onSteering', 'onSkill', 'onHook', 'onGoal', 'onPlan', 'onSubagent'];
+const callbacks = ['onText', 'onThinking', 'onActivity', 'onTool', 'onResult', 'onDiagnostics', 'onPermissionStart', 'onPermissionEnd', 'onStep', 'onMcpStatus', 'onCompact', 'onContext', 'onSteering', 'onSkill', 'onHook', 'onGoal', 'onPlan', 'onSubagent', 'onBackground'];
 let stopping = false, server;
 const active = task => ['running', 'waiting'].includes(task.status);
-const summary = task => ({ id: task.session.id, cwd: task.cwd, title: task.session.title || task.session.history.find(turn => turn.role === 'user')?.text?.slice(0, 70) || 'Rodas task', status: task.status, startedAt: task.startedAt, waiting: task.requests.size });
+const summary = task => ({ id: task.session.id, cwd: task.cwd, profile: task.session.profile, title: task.session.title || task.session.history.find(turn => turn.role === 'user')?.text?.slice(0, 70) || 'Rodas task', status: task.status, startedAt: task.startedAt, waiting: task.requests.size });
 const state = task => ({ session: task.session, seq: task.seq, liveText: task.liveText || '', liveThinking: task.liveThinking || '', liveActivity: task.liveActivity || 'Waiting for provider', status: task.status, requests: [...task.requests.values()].map(item => item.request) });
 function publish(task, name, args) {
   const event = { seq: ++task.seq, name, args }, text = JSON.stringify(event) + '\n';
@@ -38,7 +38,7 @@ function ask(task, kind, args) {
 }
 async function runTask(task, options) {
   const mcp = new McpHub({ cwd: task.cwd }); let answer, failure;
-  const persist = async session => { await saveSession(session); if (session.history.at(-1)?.role === 'assistant') { task.liveText = ''; task.liveThinking = ''; } publish(task, 'state', [structuredClone(session)]); };
+  const persist = async session => { await saveSession(session); if (!session.streamDraft && session.history.at(-1)?.role === 'assistant') { task.liveText = ''; task.liveThinking = ''; } publish(task, 'state', [structuredClone(session)]); };
   try {
     let prompt = options.prompt;
     do {

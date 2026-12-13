@@ -60,7 +60,7 @@ test('Responses retries the Router include rejection once and remembers compatib
   await complete({ profile, history, system: 'Instructions', fetcher, onDiagnostics: item => diagnostics.push(item) });
   assert.equal(seen.length, 2); assert.deepEqual(seen[0].body.include, ['reasoning.encrypted_content']); assert.equal(seen[1].body.include, undefined);
   assert.deepEqual(seen[1].body.input, seen[0].body.input); assert.equal(seen[1].body.instructions, 'Instructions');
-  assert.equal(diagnostics[0].compatibility, 'responses.include');
+  assert.equal(diagnostics.find(item => item.compatibility)?.compatibility, 'responses.include');
   await complete({ profile, history, system: '', fetcher }); assert.equal(seen.length, 3); assert.equal(seen[2].body.include, undefined);
   await complete({ waitForRetry: async () => {}, profile: { ...profile, model: 'native' }, history, system: '', fetcher }); assert.ok(seen[3].body.include);
   await complete({ waitForRetry: async () => {}, profile: { ...profile, baseUrl: 'https://other.test/v1' }, history, system: '', fetcher }); assert.ok(seen[4].body.include);

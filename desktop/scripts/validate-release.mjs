@@ -1,5 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { VERSION } from '../../cli/src/config.mjs';
+import { verifyReleaseMetadata } from '../../scripts/release-gate.mjs';
+await verifyReleaseMetadata();
 const read = path => readFile(new URL(path, import.meta.url), 'utf8').then(JSON.parse);
 const cli = await read('../../cli/package.json');
 const desktop = await read('../package.json');

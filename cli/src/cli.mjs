@@ -12,6 +12,11 @@ import { setup, manageKeys, removeProvider } from './setup.mjs';
 import { showModels, modelTarget, collectModels, manageModels } from './models.mjs';
 import { COMMANDS as SLASH_COMMANDS, MODES, RUNNING_COMMANDS, commandCompletions, canonicalCommand, unknownCommandMessage } from './commands.mjs';
 import { WorkspaceTools, TOOL_DEFINITIONS } from './tools.mjs';
+import { BACKGROUND_TOOLS, BACKGROUND_PROMPT } from './background.mjs';
+import { generateRecap } from './recap.mjs';
+import { conversationBackup, readBackup, importBackup } from './backups.mjs';
+import { diagnosticSummary } from './diagnostics.mjs';
+import { writeFile } from 'node:fs/promises';
 import { workspaceDiff } from './workspace.mjs';
 import { McpHub, manageMcp, splitCommand, loadMcpConfig } from './mcp.mjs';
 import { MessageQueue } from './queue.mjs';
@@ -106,7 +111,7 @@ async function selectConversation(sessions, ui) {
   if (typeof ui.select !== 'function') { sessions.slice(0, 15).forEach(item => ui.info(item.id.slice(0, 8) + ' · ' + item.title)); return null; }
   return ui.select('Resume a conversation', sessions.map(item => ({ value: item.id, label: item.title, description: item.profile + ' / ' + item.model + ' · ' + item.updatedAt.slice(0, 16) + ' · ' + item.id.slice(0, 8) })), { initial: sessions[0]?.id });
 }
-async function exportConversation(session, cwd, ui, value) {
+async function exportConversation(session, cwd, ui, value, profile) {
   const unquote = text => {
     text = text.trim();
     return text.length >= 2 && ['"', "'"].includes(text[0]) && text.at(-1) === text[0] ? text.slice(1, -1) : text;
@@ -124,7 +129,7 @@ async function exportConversation(session, cwd, ui, value) {
     destination = resolve(cwd, unquote(folder) || cwd, filename);
   }
   if (!extname(destination)) destination += '.md';
-  const path = await exportSession(session, cwd, destination, { allowOutsideWorkspace: true });
+  const path = await exportSession(session, cwd, destination, { allowOutsideWorkspace: true, secrets: profile ? credentialCandidates(profile).map(item => item.key) : [] });
   ui.info('Exported conversation to ' + path);
 }
 async function doctor(profile, cwd, ui) {
@@ -371,7 +376,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
   });
   ui.runningComplete = line => commandCompletions(line, { running: true, skills: [...skills.entries.values()] });
   let meter;
-  const refreshContext = async () => { meter = contextInfo({ profile, session, system: await systemPrompt(cwd, { skills, session, mode: getPermission(), noTools: !toolsEnabled }) + planPrompt(session) + subagentPrompt(session), tools: toolsEnabled ? [...TOOL_DEFINITIONS.filter(tool => taskMode(session) !== 'plan' || !['write_file', 'edit_file', 'run_command'].includes(tool.name)), SKILL_TOOL, PLAN_TOOL, QUESTION_TOOL, ...(session.goal ? [GOAL_TOOL] : []), ...(session.subagentPermission && session.subagentPermission !== 'disabled' ? SUBAGENT_TOOLS : []), ...(taskMode(session) === 'plan' ? [] : mcp.definitions)] : [] }); return meter; };
+  const refreshContext = async () => { meter = contextInfo({ profile, session, system: await systemPrompt(cwd, { skills, session, mode: getPermission(), noTools: !toolsEnabled }) + planPrompt(session) + subagentPrompt(session) + (toolsEnabled ? BACKGROUND_PROMPT : ''), tools: toolsEnabled ? [...BACKGROUND_TOOLS, ...TOOL_DEFINITIONS.filter(tool => taskMode(session) !== 'plan' || !['write_file', 'edit_file', 'run_command'].includes(tool.name)), SKILL_TOOL, PLAN_TOOL, QUESTION_TOOL, ...(session.goal ? [GOAL_TOOL] : []), ...(session.subagentPermission && session.subagentPermission !== 'disabled' ? SUBAGENT_TOOLS : []), ...(taskMode(session) === 'plan' ? [] : mcp.definitions)] : [] }); return meter; };
   ui.status = () => `${profile.name} / ${profile.model} · ${meter ? contextLabel(meter) : 'context estimating'} · ${mode}${session.goal ? ' · goal ' + session.goal.status : ''}${queue.items.length ? ' · ' + queue.items.length + ' queued (/queue)' : ''} · / commands`;
   const cacheModels = catalog => { modelCatalog = catalog.models; };
   const keepSession = async () => { if (session.history.length || session.title || queue.items.length || session.goal || session.skills?.length || session.plan || session.subagentPermission || session.taskMode === 'plan') await persistSession(session); };
@@ -447,6 +452,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
     if (name === '/transcript') { if (ui.transcript) ui.transcript.toggle(); ui.taskInput?.controls?.schedule(); return; }
     if (name === '/status') { await account.refresh(); text = `${profile.name} / ${profile.model} · ${profile.protocol}\n${session.id} · ${mode}\n${cwd}` + (routerAccountDetails(account.state) ? '\n' + routerAccountDetails(account.state) : ''); }
     else if (name === '/usage') text = `${session.usage.input.toLocaleString()} input · ${session.usage.output.toLocaleString()} output tokens (session)`;
+    else if (name === '/recap') text = await generateRecap({ session, profile, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) });
     else if (name === '/context') { const info = await refreshContext(); text = `${contextLabel(info)} · ~${info.used.toLocaleString()} input tokens\n${info.window.toLocaleString()} token window${info.fallback ? ' (fallback)' : ''} · ${info.compactions} compactions`; }
     else if (name === '/help') text = [...RUNNING_COMMANDS].join(' · ') + '\nEnter steers · Tab queues · Esc stops · Ctrl+T expands transcript';
     else if (name === '/queue') {
@@ -554,7 +560,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
           if (!flags.json) {
             const external = mcp.tools.get(call.name);
             ui.taskInput?.activity?.('Running ' + call.name);
-            ui.tool(external ? `${external.server} / ${external.original}` : call.name, call.arguments.path || call.arguments.command || '');
+            ui.tool(external ? `${external.server} / ${external.original}` : call.name, call.arguments.path || call.arguments.command || call.arguments.tool || call.arguments.task_id || '');
           }
         },
         onResult: (call, result) => {
@@ -563,6 +569,10 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
           if (!flags.json && result.change) ui.fileChange?.(result.change);
         },
         onDiagnostics: diagnostics => {
+          if (diagnostics.interruptedResponse && !flags.json) {
+            ui.finishResponse?.();
+            ui.info('Interrupted response saved in conversation history. Retrying keeps this context.');
+          }
           if (diagnostics.resetOutput && !flags.json) ui.beginResponse?.();
           emit({ type: 'api.diagnostics', ...diagnostics });
           if (diagnostics.keyFallback) { if (interactive) account.setProfile(profile, { keyName: diagnostics.keyFallback.to }); ui.stopSpinner(); ui.info(`Key ${diagnostics.keyFallback.from} returned HTTP ${diagnostics.keyFallback.status}; trying ${diagnostics.keyFallback.to}.`); }
@@ -639,6 +649,11 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
     try {
       if (name === '/exit') { await keepSession(); break; }
       else if (name === '/thinking') ui.info(await toggleThinking(value));
+      else if (name === '/recap') {
+        ui.startSpinner('Generating recap');
+        try { const text = await generateRecap({ session, profile, signal: AbortSignal.timeout(120000) }); ui.stopSpinner(); ui.detail ? ui.detail('Conversation recap', text) : ui.info(text); }
+        finally { ui.stopSpinner(); }
+      }
       else if (name === '/goal') { if (!toolsEnabled && value && !['status', 'pause', 'clear'].includes(value)) throw new Error('Goals require tools. Use /tools on first.'); const result = manageGoal(session, text.slice(enteredName.length).trim()); await persistSession(session); ui.info(result.text); if (result.run) await execute(result.prompt); }
       else if (name === '/hooks') ui.info(await manageHooks(text.slice(enteredName.length).trim(), { ui }));
       else if (name === '/theme') {
@@ -726,7 +741,23 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
         session.title = clean(title).trim(); await persistSession(session); await refreshSessions(); ui.info(`Renamed session: ${session.title}`);
       }
       else if (name === '/fork') { if (value.length > 120) throw new Error('Use a title of 120 characters or fewer.'); await keepSession(); const branch = await forkSession(session, value); await closeSessionHooks('fork'); session = branch; await leases.acquire(session.id); await refreshSessions(); await openSessionHooks('fork'); ui.info(`Branched into ${session.id.slice(0, 8)} · ${session.title}`); }
-      else if (name === '/export') await exportConversation(session, cwd, ui, value);
+      else if (name === '/diagnostics') ui.info(diagnosticSummary(session));
+      else if (name === '/export') await exportConversation(session, cwd, ui, value, profile);
+      else if (name === '/backup') {
+        if (!value.trim()) throw new Error('Use /backup <path.json>.');
+        const path = resolve(cwd, value.trim().replace(/^"|"$/g, ''));
+        const secrets = credentialCandidates(profile).map(item => item.key);
+        const backup = await conversationBackup(session, { secrets });
+        await writeFile(path, JSON.stringify(backup, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+        ui.info('Verified backup saved to ' + path);
+      }
+      else if (name === '/import') {
+        if (!value.trim()) throw new Error('Use /import <path.json>.');
+        const backup = await readBackup(resolve(cwd, value.trim().replace(/^"|"$/g, '')));
+        const restored = await importBackup(backup, cwd);
+        await pickSession(restored.id);
+        ui.info('Restored as a new conversation. Approvals are enabled and queued work is cleared.');
+      }
       else if (name === '/history') {
         if (!session.history.length) ui.info('This conversation is empty.');
         for (const turn of session.history.slice(-30)) { if (!turn.text) continue; ui.line(`  ${ui.c('1;36', turn.role === 'user' ? 'You' : turn.role === 'assistant' ? 'Rodas' : 'Tool: ' + turn.name)}`); ui.line(clean(turn.text).slice(0, 6000)); ui.line(); }
@@ -746,7 +777,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
       else if (name === '/context') {
         const info = await refreshContext();
         ui.info(`${contextLabel(info)} · ~${info.used.toLocaleString()} input tokens · ~${info.left.toLocaleString()} available`);
-        ui.info(`${info.window.toLocaleString()} token window${info.fallback ? ' (fallback; set /config set contextWindow <tokens> for your model)' : ' (configured)'} · ${info.reserved.toLocaleString()} reserved for output · ${info.compactions} compactions`);
+        ui.info(`${info.window.toLocaleString()} token window (${info.source}) · ${info.reserved.toLocaleString()} reserved for output · ${info.compactions} compactions`);
         ui.info('Context size is estimated, calibrated with provider input usage when available. Automatic compaction starts at 80% of the input budget.');
         const chars = session.history.reduce((size, item) => size + JSON.stringify(item).length, 0);
         ui.info(`${session.history.length} conversation items · ${chars.toLocaleString()} serialized characters`);
@@ -763,7 +794,7 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
         if (value && !['on', 'off'].includes(value)) throw new Error('Use /tools on or /tools off.');
         if (value) toolsEnabled = value === 'on';
         if (!toolsEnabled) await mcp.close();
-        ui.info(`Built-in tools: ${toolsEnabled ? 'on' : 'off'}${toolsEnabled ? ' · ' + TOOL_DEFINITIONS.map(tool => tool.name).join(', ') : ''}`);
+        ui.info(`Built-in tools: ${toolsEnabled ? 'on' : 'off'}${toolsEnabled ? ' · ' + [...TOOL_DEFINITIONS, ...BACKGROUND_TOOLS].map(tool => tool.name).join(', ') : ''}`);
         for (const tool of mcp.tools.values()) ui.info(`MCP: ${tool.server} / ${tool.original}`);
         ui.info('Use /mcp to add servers or inspect available external tools. /tools off disables both built-in and MCP tools.');
       }

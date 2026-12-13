@@ -1,7 +1,7 @@
 {
   "name": "rodas-code",
   "private": true,
-  "version": "0.9.9-2",
+  "version": "0.9.9-3",
   "type": "module",
   "scripts": {
     "setup": "npm --prefix cli ci --registry=https://registry.npmjs.org && npm --prefix desktop ci --registry=https://registry.npmjs.org",
@@ -10,6 +10,7 @@
     "cli": "npm --prefix cli start --",
     "check": "npm --prefix cli run check && npm --prefix desktop run check",
     "test": "npm --prefix cli test && npm --prefix desktop test",
+    "release:verify": "node scripts/release-gate.mjs",
     "build": "npm --prefix desktop run build",
     "dist:desktop": "npm --prefix desktop run dist",
     "pack:cli": "node cli/scripts/pack-local.mjs",
@@ -19,5 +20,5 @@
     "registry:status": "npm --prefix cli run registry:status",
     "registry:reset": "npm --prefix cli run registry:reset"
   },
-  "displayVersion": "0.9.9.2"
+  "displayVersion": "0.9.9.3"
 }

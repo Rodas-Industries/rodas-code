@@ -23,6 +23,12 @@ export function transcriptText(session, { thinking = true } = {}) {
   const history = visibleHistory(session);
   const lines = [];
   for (const turn of history) {
+    if (turn.interruptedResponse) {
+      lines.push('◇ Interrupted response saved', turn.interruptedResponse.text || '(No response text)');
+      if (thinking && turn.interruptedResponse.thinking) lines.push('Thinking', turn.interruptedResponse.thinking);
+      lines.push(turn.interruptedResponse.reason || '', '');
+      continue;
+    }
     lines.push(turn.role === 'user' ? '› You' : turn.role === 'assistant' ? '◆ Rodas' : `◇ ${turn.name || 'Tool'}${turn.isError ? ' · error' : ''}`);
     if (thinking && turn.role === 'assistant') { const thought = reasoningText(turn.native); if (thought) lines.push('Thinking', thought, ''); }
     if (turn.text) lines.push(turn.text);

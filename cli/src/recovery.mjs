@@ -1,4 +1,5 @@
 import { normalize } from './providers.mjs';
+import { interruptedTurn } from './interrupted.mjs';
 export function answerForTurn(protocol, turn) {
   if (protocol === 'gemini') return normalize(protocol, { candidates: [{ content: turn.native || { role: 'model', parts: [{ text: turn.text || '' }] } }] });
   if (protocol === 'gemini-interactions') return normalize(protocol, { steps: turn.native || [{ type: 'model_output', content: [{ type: 'text', text: turn.text || '' }] }] });
@@ -9,6 +10,20 @@ export const callsForTurn = (protocol, turn) => answerForTurn(protocol, turn).ca
 
 export function recoverSession(session) {
   let recovered = 0;
+  for (const task of session.backgroundTasks || []) {
+    if (task.status === 'running') {
+      task.status = 'interrupted';
+      task.result = { text: 'The daemon stopped. Inspect external state before restarting this operation.', isError: true };
+      recovered++;
+    }
+  }
+  if (session.streamDraft) {
+    if (session.streamDraft.text || session.streamDraft.thinking) {
+      session.history.push(interruptedTurn(session.streamDraft, 'The process stopped while this response was streaming. No draft tool calls were executed.'));
+      recovered++;
+    }
+    delete session.streamDraft;
+  }
   const history = [];
   for (let index = 0; index < session.history.length; index++) {
     const turn = session.history[index]; history.push(turn);

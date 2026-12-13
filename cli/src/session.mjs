@@ -9,6 +9,9 @@ import { validateSubagents } from './subagents.mjs';
 import { recoverSession } from './recovery.mjs';
 import { validateTaskMode } from './task-mode.mjs';
 import { answerForTurn } from './recovery.mjs';
+import { validateSession } from './session-validation.mjs';
+import { migrateDocument } from './migrations.mjs';
+import { redact } from './diagnostics.mjs';
 
 export function switchSessionProfile(session, profile) {
   const source = session.protocol;
@@ -58,7 +61,8 @@ export async function loadSession(id, profile, cwd, { leases } = {}) {
   const matches = id === 'latest' ? sessions.slice(0, 1) : sessions.filter(s => s.id.startsWith(id));
   if (matches.length !== 1) throw new Error('Session ID is missing or ambiguous for this workspace. Run rodas sessions.');
   await leases?.acquire(matches[0].id);
-  const session = await readJson(join(dataDir(), 'sessions', `${matches[0].id}.json`));
+  const sessionPath = join(dataDir(), 'sessions', `${matches[0].id}.json`);
+  const session = await migrateDocument(sessionPath, await readJson(sessionPath), validateSession);
   if (session.version !== 1 || !Array.isArray(session.history)) throw new Error('Invalid session format.');
   validateGoal(session.goal);
   validatePlan(session.plan); validateSubagents(session);
@@ -82,10 +86,15 @@ export async function forkSession(session, title) {
   }
   await saveSession(branch); return branch;
 }
-export function sessionMarkdown(session) {
+export function sessionMarkdown(session, { secrets = [] } = {}) {
   const lines = [`# ${session.title || 'Rodas conversation'}`, '', `Provider: ${session.profile} · Model: ${session.model}`, `Session: ${session.id}`, ''];
   const history = [...(session.compactions || []).flatMap(item => item.history), ...session.history].filter(turn => !turn.compacted);
   for (const turn of history) {
+    if (turn.interruptedResponse) {
+      lines.push('## Interrupted response saved', '', turn.interruptedResponse.text || '(No response text)', '', turn.interruptedResponse.reason || '', '');
+      if (turn.interruptedResponse.thinking) lines.push('### Partial thinking', '', turn.interruptedResponse.thinking, '');
+      continue;
+    }
     const text = String(turn.text || '');
     if (turn.role === 'assistant' && !text) continue;
     lines.push(`## ${turn.role === 'user' ? 'You' : turn.role === 'assistant' ? 'Rodas' : `Tool: ${turn.name || 'result'}`}`, '');
@@ -97,13 +106,13 @@ export function sessionMarkdown(session) {
   for (const child of session.subagents || []) {
     lines.push('## Subagent: ' + child.name, '', 'Status: ' + child.status, '', child.task, '', child.report || child.error || '', '');
   }
-  return lines.join('\n');
+  return redact(lines.join('\n'), secrets);
 }
-export async function exportSession(session, cwd, file = `rodas-${session.id.slice(0, 8)}.md`, { allowOutsideWorkspace = false } = {}) {
+export async function exportSession(session, cwd, file = `rodas-${session.id.slice(0, 8)}.md`, { allowOutsideWorkspace = false, secrets = [] } = {}) {
   if (!/\.md$/i.test(file)) throw new Error('Choose a Markdown file ending in .md.');
   const absolute = resolve(cwd, file);
   const path = await new WorkspaceTools({ cwd: allowOutsideWorkspace ? parse(absolute).root : cwd }).path(absolute, { writing: true });
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, sessionMarkdown(session), { flag: 'wx', mode: 0o600 });
+  await writeFile(path, sessionMarkdown(session, { secrets }), { flag: 'wx', mode: 0o600 });
   return path;
 }

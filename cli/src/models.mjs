@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { withCredentials, validateProfile, savedKeys, saveConfig, credentialCandidates, dataDir, modelProtocol } from './config.mjs';
 import { discoverModels } from './providers.mjs';
 import { clean } from './ui.mjs';
+import { retainModelContexts } from './model-context.mjs';
 
 export const MODEL_CACHE_TTL = 10 * 60 * 1000;
 const discoveryCaches = new WeakMap();
@@ -26,13 +27,14 @@ async function cachedDiscovery(profile, { discover, signal, refresh, now }) {
   if (cache.size > 128) cache.delete(cache.keys().next().value);
   return { models };
 }
-export async function collectModels(config, { current, only, discover = discoverModels, signal, includeHidden = false, refresh = false, now = Date.now() } = {}) {
-  const names = only ? [only] : Object.keys(config.profiles).filter(name => name === current?.name || config.profiles[name].model || config.profiles[name].authMode || savedKeys(config, name).length);
+export async function collectModels(config, { current, only, discover = discoverModels, signal, timeoutMs, includeHidden = false, refresh = false, now = Date.now() } = {}) {
+  const names = only ? [only] : Object.keys(config.profiles);
   const results = await Promise.allSettled(names.map(async name => {
     if (!Object.hasOwn(config.profiles, name)) throw new Error(`Unknown provider: ${name}`);
-    const profile = current?.name === name ? current : { ...withCredentials(config, name), ignoreGlobalKey: name !== config.activeProfile }; validateProfile(profile);
+    const profile = current?.name === name ? current : { ...withCredentials(config, name), ignoreGlobalKey: name !== config.activeProfile };
     let models = [], error, stale = false;
-    try { const result = await cachedDiscovery(profile, { discover, signal, refresh, now }); models = result.models; error = result.error; stale = !!result.stale; } catch (failure) { error = failure.message; }
+    const providerSignal = timeoutMs ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]) : signal;
+    try { validateProfile(profile); const result = await cachedDiscovery(profile, { discover, signal: providerSignal, refresh, now }); models = result.models; error = result.error; stale = !!result.stale; } catch (failure) { error = failure.message; }
     const ids = new Map(models.map(model => [model.id, model]));
     if (profile.model && !ids.has(profile.model)) ids.set(profile.model, { id: profile.model, configured: true });
     for (const id of config.profiles[name].enabledModels || []) if (!ids.has(id)) ids.set(id, { id, configured: true });
@@ -44,6 +46,13 @@ export async function collectModels(config, { current, only, discover = discover
     if (result.status === 'rejected') errors.push({ provider: names[index], message: result.reason.message });
     else { models.push(...result.value.models); if (result.value.error) errors.push({ provider: result.value.provider, message: result.value.error }); }
   });
+  let contextsChanged = false;
+  for (const name of names) {
+    const entries = models.filter(model => model.provider === name);
+    if (retainModelContexts(config.profiles[name], entries)) contextsChanged = true;
+    if (current?.name === name) current.modelContexts = config.profiles[name].modelContexts;
+  }
+  if (contextsChanged) await saveConfig(config);
   const allModels = models.sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
   return { models: includeHidden ? allModels : allModels.filter(model => !Array.isArray(config.profiles[model.provider].enabledModels) || config.profiles[model.provider].enabledModels.includes(model.id)), allModels, errors };
 }
@@ -63,7 +72,7 @@ export async function manageModels(config, ui, { current, only, discover, refres
 export function modelTarget(config, value, current, models = []) {
   const target = (name, model) => {
     const saved = config.profiles[name];
-    const profile = { ...(current?.name === name ? current : withCredentials(config, name)), model, modelProtocols: saved.modelProtocols, protocol: modelProtocol(saved, model) };
+    const profile = { ...(current?.name === name ? current : withCredentials(config, name)), model, modelProtocols: saved.modelProtocols, modelContexts: saved.modelContexts, protocol: modelProtocol(saved, model) };
     validateProfile(profile);
     return profile;
   };

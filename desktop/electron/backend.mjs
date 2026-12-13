@@ -3,27 +3,39 @@ import { realpath, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { removableFailedMessages } from './failed-messages.mjs';
+import { Workspace } from './workspace.mjs';
+import { DesktopTerminal } from './terminal.mjs';
+import { desktopSettings, validateDesktopSettings } from './preferences.mjs';
+import { checkpoints, tools, recap as recapApi } from './engine.mjs';
 import { config as core, sessions, daemon, models, locks, accounts, reasoning, thinking, skills as skillApi, mcp as mcpApi } from './engine.mjs';
 
 export const ACTIONS = new Set(['bootstrap', 'models', 'openSession', 'newSession', 'deleteSession', 'deleteFailedMessage', 'send', 'continueTask', 'skills', 'configure', 'mcp', 'useChatWorkspace', 'cancel', 'reply', 'setMode', 'setPermission', 'setSubagents', 'switchModel', 'setReasoning', 'setProtocol', 'saveProvider', 'refreshAccount', 'clearQueue']);
 const permissions = ['ask', 'read-only', 'auto-edit', 'full-access'];
+ACTIONS.add('recap');
+ACTIONS.add('compact');
+ACTIONS.add('deleteProvider');
+for (const action of ['saveDesktopSettings', 'saveAgentSettings']) ACTIONS.add(action);
+for (const action of ['workspaceFiles', 'previewFile', 'gitReview', 'restoreCheckpoint', 'terminalOpen', 'terminalInput', 'terminalStop']) ACTIONS.add(action);
 const active = status => ['running', 'waiting', 'reconnecting'].includes(status);
 export function string(value, label, max = 100000) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) throw new Error('Invalid ' + label + '.');
   return value;
 }
-export function publicSession(session) {
+export function publicSession(session, cachedHistory) {
   if (!session) return null;
-  const removable = removableFailedMessages(session);
-  const history = [...(session.compactions || []).flatMap(item => item.history || []), ...session.history.map((turn, index) => ({ ...turn, deleteIndex: removable.has(index) ? index : undefined }))].filter(turn => !turn.compacted);
+  const removable = cachedHistory ? null : removableFailedMessages(session);
+  const history = cachedHistory ? null : [...(session.compactions || []).flatMap(item => item.history || []), ...session.history.map((turn, index) => ({ ...turn, deleteIndex: removable.has(index) ? index : undefined }))].filter(turn => !turn.compacted);
   return {
-    id: session.id, cwd: session.cwd, title: session.title || history.find(turn => turn.role === 'user')?.text?.slice(0, 70) || 'New conversation',
+    id: session.id, cwd: session.cwd, title: session.title || (cachedHistory || history).find(turn => turn.role === 'user')?.text?.slice(0, 70) || 'New conversation',
     profile: session.profile, model: session.model, protocol: session.protocol,
     permission: session.permission || 'ask', taskMode: session.taskMode || 'edit', subagentPermission: session.subagentPermission || 'disabled',
-    history: history.map(turn => ({ role: turn.role, text: turn.text || '', thinking: turn.role === 'assistant' ? thinking.reasoningText(turn.native) : '', name: turn.name, callId: turn.callId, isError: turn.isError, change: turn.change, model: turn.model, provider: turn.provider, protocol: turn.protocol, source: turn.source, deleteIndex: turn.deleteIndex })),
+    history: cachedHistory || history.map(turn => ({ role: turn.role, text: turn.text || '', thinking: turn.role === 'assistant' ? thinking.reasoningText(turn.native) : '', name: turn.name, callId: turn.callId, isError: turn.isError, change: turn.change, model: turn.model, provider: turn.provider, protocol: turn.protocol, source: turn.source, backgroundReports: turn.backgroundReports, interruptedResponse: turn.interruptedResponse, deleteIndex: turn.deleteIndex })),
     plan: session.plan, goal: session.goal, subagents: session.subagents, usage: session.usage,
     pendingMessages: session.pendingMessages || [], compactions: session.compactions?.length || 0,
     skills: session.skills || [], disabledSkills: session.disabledSkills || [],
+    diagnostics: session.diagnostics || null, permissionAudit: (session.permissionAudit || []).slice(-50),
+    requestLog: session.requestLog || [],
+    backgroundTasks: session.backgroundTasks || [],
   };
 }
 export class DesktopBackend extends EventEmitter {
@@ -33,9 +45,11 @@ export class DesktopBackend extends EventEmitter {
     this.leases = new locks.SessionLeases(); this.serial = Promise.resolve(); this.status = 'idle'; this.requests = [];
     this.account = new accounts.RouterAccount({ onChange: () => this.changed() });
     this.liveText = ''; this.liveThinking = ''; this.activity = ''; this.tool = null;
+    this.terminal = new DesktopTerminal(() => this.changed());
   }
   dispatch(action, args = {}) {
     if (!ACTIONS.has(action) || !args || typeof args !== 'object' || Array.isArray(args)) return Promise.reject(new Error('Unknown desktop action.'));
+    if (action === 'recap') return this.recap();
     return this.enqueue(() => this[action](args));
   }
   enqueue(work) {
@@ -51,7 +65,7 @@ export class DesktopBackend extends EventEmitter {
     await mkdir(this.chatWorkspace, { recursive: true });
     this.project = Object.hasOwn(this.preferences, 'project') ? this.preferences.project : this.preferences.projects[0] || null;
     await this.refreshIndex();
-    if (this.preferences.sessionId && this.index.some(item => item.id === this.preferences.sessionId)) {
+    if (this.settings().restoreConversation && this.preferences.sessionId && this.index.some(item => item.id === this.preferences.sessionId)) {
       try { await this.openSession({ id: this.preferences.sessionId }); }
       catch (error) { this.error = error.message; }
     }
@@ -91,19 +105,36 @@ export class DesktopBackend extends EventEmitter {
     const providers = Object.entries(this.config?.profiles || {}).map(([name, p]) => ({
       name, label: p.label || name, baseUrl: p.baseUrl, protocol: p.protocol, model: p.model || '',
       enabledModels: p.enabledModels, knownModels: p.knownModels, modelProtocols: p.modelProtocols || {}, activeKey: p.activeKey, maxRetries: p.maxRetries ?? this.api.core.DEFAULT_MAX_RETRIES,
+      maxTokens: p.maxTokens, contextWindow: p.contextWindow, requestTimeoutMs: p.requestTimeoutMs,
       keys: this.api.core.savedKeys(this.config, name).map(key => key.name), apiKeyEnv: p.apiKeyEnv || '', authMode: p.authMode || 'key',
     }));
+    const publicHistory = this.session?.history;
+    const compactions = this.session?.compactions;
+    if (this.cachedSession !== this.session || this.cachedHistory !== publicHistory || this.cachedHistoryLength !== publicHistory?.length || this.cachedCompactions !== compactions || this.cachedRun !== this.session?.run || this.cachedStatus !== this.status) {
+      this.cachedSession = this.session;
+      this.cachedHistory = publicHistory;
+      this.cachedHistoryLength = publicHistory?.length;
+      this.cachedCompactions = compactions;
+      this.cachedRun = this.session?.run;
+      this.cachedStatus = this.status;
+      this.cachedPublicHistory = publicSession(this.session)?.history;
+    }
+    const snapshot = publicSession(this.session, this.cachedPublicHistory);
     return {
       version: this.api.core.VERSION + ' Preview', engineVersion: this.api.core.VERSION, project: this.project,
       projects: this.preferences?.projects || [], sessions: this.index || [], tasks: this.tasks || [],
       providers, activeProfile: this.config?.activeProfile, presets: this.api.core.PRESETS, protocols: this.api.core.PROTOCOLS,
-      vaultAvailable: this.vault.available(), session: publicSession(this.session), status: this.status,
+      vaultAvailable: this.vault.available(), session: snapshot, status: this.status,
       reasoning: { ...capability, effort: reasoning.reasoningSetting(profile) || 'default', model: profile.model, provider },
       liveText: this.liveText, liveThinking: this.liveThinking, activity: this.activity, tool: this.tool,
       requests: this.requests, context: this.context, account: this.account.state,
+      diagnostics: active(this.status) ? this.requestDiagnostics || this.session?.diagnostics : this.session?.diagnostics,
       accountLines: accounts.routerAccountHud(this.account.state, 180), accountDetails: accounts.routerAccountDetails(this.account.state),
       error: this.error || '', daemonWarning: this.daemonWarning || '',
       update: this.update || { status: 'idle', current: this.api.core.VERSION, available: null },
+      terminal: this.terminal.state,
+      desktopSettings: this.settings(),
+      agentSettings: { maxSteps: this.api.core.resolveMaxSteps(this.config) },
     };
   }
   changed() {
@@ -111,6 +142,47 @@ export class DesktopBackend extends EventEmitter {
     this.timer = setTimeout(() => { this.timer = null; this.emit('state', this.view()); }, 40);
   }
   async bootstrap() { await this.refreshIndex(); return this.view(); }
+  settings() { return desktopSettings(this.preferences?.settings); }
+  async saveDesktopSettings({ settings, reset = false }) {
+    if (typeof reset !== 'boolean') throw new Error('Invalid settings reset.');
+    const next = reset ? desktopSettings() : { ...this.settings(), ...validateDesktopSettings(settings) };
+    const preferences = { ...this.preferences, settings: next };
+    await this.api.core.atomicJson(this.statePath, preferences);
+    this.preferences = preferences;
+    this.emit('settings', next);
+    this.changed();
+    return this.view();
+  }
+  async saveAgentSettings(args) {
+    if (Object.keys(args).some(key => !['provider', 'maxSteps', 'maxRetries', 'maxTokens', 'contextWindow', 'requestTimeoutMs'].includes(key))) throw new Error('Unknown agent setting.');
+    const config = await this.api.core.loadConfig();
+    const name = args.provider || this.session?.profile || config.activeProfile;
+    if (!Object.hasOwn(config.profiles, name)) throw new Error('Provider not found.');
+    const profile = { ...config.profiles[name] };
+    if (args.maxSteps !== undefined) {
+      if (args.maxSteps === null) delete config.maxSteps;
+      else config.maxSteps = this.api.core.validateMaxSteps(args.maxSteps);
+    }
+    for (const key of ['maxRetries', 'maxTokens', 'contextWindow', 'requestTimeoutMs']) {
+      if (!Object.hasOwn(args, key)) continue;
+      if (args[key] === null) delete profile[key];
+      else profile[key] = args[key];
+    }
+    this.api.core.validateProfile(profile);
+    config.profiles[name] = profile;
+    await this.api.core.saveConfig(config);
+    await this.reloadConfig();
+    this.changed();
+    return this.view();
+  }
+  async recap() {
+    if (this.recapJob) return this.recapJob;
+    if (!this.session) throw new Error('Open a conversation before requesting a recap.');
+    const session = structuredClone(this.session);
+    const profile = this.profile(session.profile, session.model, session.protocol);
+    this.recapJob = recapApi.generateRecap({ session, profile, signal: AbortSignal.timeout(120000) }).then(text => ({ text })).finally(() => { this.recapJob = null; });
+    return this.recapJob;
+  }
   async useChatWorkspace() {
     await this.detach(); this.session = null; this.project = null;
     await this.remember(); await this.refreshIndex(); this.changed(); return this.view();
@@ -144,7 +216,7 @@ export class DesktopBackend extends EventEmitter {
   }
   async models({ refresh = false } = {}) {
     await this.reloadConfig();
-    const catalog = await this.api.models.collectModels(this.config, { refresh: refresh === true, signal: AbortSignal.timeout(20000) });
+    const catalog = await this.api.models.collectModels(this.config, { refresh: refresh === true, timeoutMs: 10000 });
     this.reasoningCatalog = new Map(catalog.allModels.map(item => [item.provider + '/' + item.id, item]));
     this.changed(); return catalog;
   }
@@ -153,7 +225,7 @@ export class DesktopBackend extends EventEmitter {
     const profile = this.profile(provider || this.config.activeProfile, model);
     this.session = this.api.sessions.newSession(profile, this.project || this.chatWorkspace);
     if (!this.project) this.session.chatOnly = true;
-    this.session.permission = 'ask'; this.session.taskMode = 'edit'; this.session.subagentPermission = 'disabled';
+    this.session.permission = this.settings().defaultPermission; this.session.taskMode = this.settings().defaultMode; this.session.subagentPermission = 'disabled';
     await this.leases.acquire(this.session.id); await this.api.sessions.saveSession(this.session);
     this.account.setProfile(profile); await this.remember(); await this.refreshIndex(); this.changed(); return this.view();
   }
@@ -246,11 +318,45 @@ export class DesktopBackend extends EventEmitter {
     else this.config.profiles[name].maxRetries = parsed;
     await this.api.core.saveConfig(this.config); this.changed(); return this.view();
   }
-  async send({ text, timing = 'steer' }) {
+  workspace() {
+    if (!this.project) throw new Error('Open a project first.');
+    return new Workspace(this.project);
+  }
+  async workspaceFiles({ path = '.' } = {}) { return { entries: await this.workspace().list(string(path, 'directory', 4096)), path }; }
+  async previewFile({ path }) { return this.workspace().preview(string(path, 'file path', 4096)); }
+  async gitReview() { return { ...await this.workspace().review(), checkpoints: this.session?.checkpoints || [] }; }
+  async restoreCheckpoint({ id }) {
+    if (!this.session || active(this.status)) throw new Error('Finish or stop the current turn before restoring a checkpoint.');
+    string(id, 'checkpoint ID', 36);
+    await this.lockIdle();
+    const store = new checkpoints.CheckpointStore({ session: this.session, cwd: this.session.cwd, persist: value => this.api.sessions.saveSession(value) });
+    const workspace = new tools.WorkspaceTools({ cwd: this.session.cwd, mode: 'ask', approve: (_kind, summary) => this.confirm('Restore checkpoint', summary) });
+    const result = await store.undo(workspace, id);
+    this.session.history.push({ role: 'user', text: result, source: 'harness' });
+    await this.api.sessions.saveSession(this.session);
+    this.changed();
+    return this.view();
+  }
+  async terminalOpen() { this.terminal.open(this.workspace().cwd); return this.view(); }
+  async terminalInput({ id, text }) { this.terminal.input(id, text); return this.view(); }
+  async terminalStop() { await this.terminal.stop(); this.changed(); return this.view(); }
+  async send({ text, timing = 'steer', attachments = [] }) {
     string(text, 'message');
+    if (!Array.isArray(attachments) || attachments.length > 20) throw new Error('Attach at most 20 files.');
+    if (attachments.length) {
+      const references = [];
+      for (const path of new Set(attachments)) references.push(await this.workspace().attachment(string(path, 'attachment', 4096)));
+      text += '\n\nAttached workspace file references (read these exact paths when relevant; contents are not embedded):\n' + references.map(file => JSON.stringify(file)).join('\n');
+      string(text, 'message');
+    }
     return this.startTurn({ text, timing });
   }
-  async startTurn({ text, timing = 'steer' }) {
+  async compact() {
+    if (active(this.status)) throw new Error('Finish or stop the current turn before compacting.');
+    if (!this.session?.history.length) throw new Error('No conversation to compact yet.');
+    return this.startTurn({ compactOnly: true });
+  }
+  async startTurn({ text, timing = 'steer', compactOnly = false }) {
     if (!['steer', 'after'].includes(timing)) throw new Error('Invalid queue timing.');
     if (!this.session) await this.newSession();
     this.error = '';
@@ -271,6 +377,7 @@ export class DesktopBackend extends EventEmitter {
       const state = await (await this.api.daemon.daemonRequest(info, '/start', {
         profile, credentials: this.api.core.runtimeCredentials(profile), session: this.session, cwd: this.session.cwd,
         prompt: text, mode: this.session.permission || 'ask', maxSteps: this.api.core.resolveMaxSteps(this.config),
+        compactOnly,
       })).json();
       this.seq = 0; this.info = info; this.adopt(state); this.account.setProfile(profile); this.subscribe();
     } catch (error) {
@@ -364,6 +471,27 @@ export class DesktopBackend extends EventEmitter {
     await this.api.core.saveConfig(this.config);
     this.changed(); return this.view();
   }
+  async deleteProvider({ name }) {
+    string(name, 'provider name', 48);
+    await this.reloadConfig();
+    if (!Object.hasOwn(this.config.profiles, name)) throw new Error('Provider not found.');
+    const tasks = await this.api.daemon.activeTasks();
+    if ((this.session?.profile === name && active(this.status)) || tasks.some(task => (task.profile || task.session?.profile) === name)) throw new Error('Stop tasks using this provider before deleting it.');
+    if (!await this.confirm('Delete provider', 'Remove "' + (this.config.profiles[name].label || name) + '" and its saved API keys? Conversations and project files will be kept.')) return this.view();
+    await this.vault.removeProvider(name);
+    delete this.config.profiles[name];
+    delete this.api.core.credentialStore(this.config).profiles[name];
+    if (this.config.activeProfile === name) this.config.activeProfile = Object.keys(this.config.profiles)[0] || null;
+    await this.api.core.saveCredentials(this.config);
+    await this.api.core.saveConfig(this.config);
+    this.reasoningCatalog = null;
+    if (this.session?.profile === name) {
+      this.account.setProfile({ routerAccount: false });
+      this.error = 'This provider was removed. Choose another model to continue with your saved history.';
+    }
+    this.changed();
+    return this.view();
+  }
   async saveProvider(args) {
     const name = string(args.name, 'provider name', 48); this.api.core.validateKeyName(name);
     if (['__proto__', 'constructor', 'prototype'].includes(name)) throw new Error('Reserved provider name.');
@@ -382,7 +510,7 @@ export class DesktopBackend extends EventEmitter {
       const keyName = args.keyName || 'default'; this.api.core.upsertKey(this.config, name, keyName, args.apiKey);
       await this.vault.save(name, keyName, args.apiKey); p.activeKey = keyName;
     }
-    if (args.makeDefault === true) this.config.activeProfile = name;
+    if (args.makeDefault === true || !this.config.activeProfile) this.config.activeProfile = name;
     await this.api.core.saveConfig(this.config); await this.reloadConfig();
     if (this.session?.profile === name && !active(this.status)) this.account.setProfile(this.profile(name, this.session.model, this.session.protocol));
     this.changed(); return this.view();
@@ -433,24 +561,43 @@ export class DesktopBackend extends EventEmitter {
     if (event.seq && event.seq <= (this.seq || 0)) return false;
     if (event.seq) this.seq = Math.max(this.seq || 0, event.seq);
     const args = event.args || [], item = args[0];
-    if (event.name === 'state') { this.session = item; if (item.history.at(-1)?.role === 'assistant') { this.liveText = ''; this.liveThinking = ''; } }
+    if (event.name === 'state') { this.session = item; if (!item.streamDraft && item.history.at(-1)?.role === 'assistant') { this.liveText = ''; this.liveThinking = ''; } }
     else if (event.name === 'resync') { this.session = item; this.liveText = args[1]; this.liveThinking = args[2]; this.activity = args[3]; }
     else if (event.name === 'onText') { this.liveText += item; this.liveThinking = ''; }
     else if (event.name === 'onThinking' && !this.liveText) this.liveThinking = (this.liveThinking + item).slice(-12000);
     else if (event.name === 'onActivity') { this.activity = item; this.status = item === 'Waiting for your answer' || this.requests.some(request => request.blocking !== false) ? 'waiting' : 'running'; }
-    else if (event.name === 'onDiagnostics' && item.retry) {
-      if (item.resetOutput) { this.liveText = ''; this.liveThinking = ''; }
-      this.activity = 'Retry ' + item.retry.attempt + '/' + item.retry.maxRetries + (item.retry.status ? ' after HTTP ' + item.retry.status : '') + ' in ' + (item.retry.delayMs / 1000).toFixed(1) + 's';
+    else if (event.name === 'onDiagnostics') {
+      if (item.request) this.requestDiagnostics = item.request;
+      if (item.response) this.requestDiagnostics = { ...this.requestDiagnostics, response: item.response };
+      if (item.responseShape) this.requestDiagnostics = { ...this.requestDiagnostics, responseShape: item.responseShape };
+      if (item.requestFinished) this.requestDiagnostics = { ...this.requestDiagnostics, ...item.requestFinished, error: undefined };
+      if (item.requestError) this.requestDiagnostics = { ...this.requestDiagnostics, error: item.requestError };
+      if (item.requestId) this.requestDiagnostics = { ...this.requestDiagnostics, requestId: item.requestId };
+      if (item.retry) {
+        if (item.resetOutput) { this.liveText = ''; this.liveThinking = ''; }
+        this.activity = 'Retry ' + item.retry.attempt + '/' + item.retry.maxRetries + (item.retry.status ? ' after HTTP ' + item.retry.status : '') + ' in ' + (item.retry.delayMs / 1000).toFixed(1) + 's';
+      }
     }
     else if (event.name === 'onTool') this.tool = { name: item.name, arguments: item.arguments };
     else if (event.name === 'onResult') this.tool = null;
     else if (event.name === 'onContext') this.context = item;
+    else if (event.name === 'onCompact') {
+      this.activity = item.state === 'started' ? 'Compacting conversation context' : 'Conversation context compacted';
+      if (item.after) this.context = item.after;
+    }
+    else if (event.name === 'onBackground' && this.session) this.session = { ...this.session, backgroundTasks: item };
     else if (event.name === 'onStep') { this.liveText = ''; this.liveThinking = ''; this.activity = 'Waiting for provider'; }
-    else if (event.name === 'request') { this.requests = [...this.requests.filter(request => request.id !== item.id), item]; if (item.blocking !== false) this.status = 'waiting'; }
+    else if (event.name === 'request') {
+      const fresh = !this.requests.some(request => request.id === item.id);
+      this.requests = [...this.requests.filter(request => request.id !== item.id), item];
+      if (item.blocking !== false) this.status = 'waiting';
+      if (fresh) this.emit('notification', { kind: 'attention', title: item.kind === 'question' ? 'Rodas has a question' : 'Rodas needs approval', body: 'Open Rodas Desktop to respond.' });
+    }
     else if (event.name === 'request-resolved') { this.requests = this.requests.filter(request => request.id !== item.id); this.status = item.status; }
     else if (event.name === 'done') {
       this.session = item.session; this.status = item.error ? 'error' : 'complete'; this.error = item.error || '';
       this.liveText = ''; this.liveThinking = ''; this.tool = null; this.requests = [];
+      this.emit('notification', { kind: item.error ? 'attention' : 'completion', title: item.error ? 'Rodas task needs attention' : 'Rodas finished', body: 'Open Rodas Desktop to review the result.' });
       const id = this.session.id;
       this.enqueue(async () => { if (!this.closed && this.session?.id === id && !active(this.status)) { await this.lockIdle(); this.changed(); } }).catch(error => { this.error = error.message; this.changed(); });
       this.refreshIndex().then(() => this.changed()).catch(error => { this.error = error.message; this.changed(); });
@@ -469,5 +616,5 @@ export class DesktopBackend extends EventEmitter {
     const profile = this.profile(this.session.profile, this.session.model, this.session.protocol);
     this.session = await this.api.sessions.loadSession(this.session.id, profile, this.session.cwd, { leases: this.leases });
   }
-  async close() { this.closed = true; clearTimeout(this.timer); this.account.close(); await this.serial.catch(() => {}); await this.detach(); }
+  async close() { this.closed = true; await this.terminal.stop(); clearTimeout(this.timer); this.account.close(); await this.serial.catch(() => {}); await this.detach(); }
 }

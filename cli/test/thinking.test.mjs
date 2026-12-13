@@ -70,6 +70,32 @@ test('Responses reasoning sections retain paragraph breaks without splitting str
   assert.equal(reasoningText(data.output), thoughts.join(''));
 });
 
+test('thinking-only completion is saved and retried before the empty-response error can escape', async () => {
+  let calls = 0;
+  const saved = [], bodies = [];
+  const profile = { protocol: 'responses', baseUrl: 'https://fixture.invalid/v1', model: 'fixture', maxRetries: 1 };
+  const result = await complete({ profile, history: [{ role: 'user', text: 'Do the work' }], system: '', waitForRetry: async () => {}, onInterrupted: turn => saved.push(turn), fetcher: async (_url, options) => {
+    bodies.push(JSON.parse(options.body));
+    if (++calls === 1) return new Response(event('response.reasoning_summary_text.delta', { delta: 'I was partway through.' }) + event('response.completed', { response: answer('responses', { text: '' }) }), { headers: { 'content-type': 'text/event-stream' } });
+    return Response.json(answer('responses', { text: 'Finished.' }));
+  } });
+  assert.equal(result.text, 'Finished.');
+  assert.equal(calls, 2);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].interruptedResponse.thinking, 'I was partway through.');
+  assert.ok(JSON.stringify(bodies[1]).includes('partial thinking is retained'));
+});
+
+test('streamed summary sections stay readable without adding blank paragraphs between fragments', async () => {
+  const stream = event('response.reasoning_summary_text.delta', { item_id: 'r1', summary_index: 0, delta: 'The templated descriptions come' })
+    + event('response.reasoning_summary_text.delta', { item_id: 'r1', summary_index: 1, delta: 'in two families:' })
+    + event('response.reasoning_summary_text.delta', { item_id: 'r1', summary_index: 2, delta: 'The generated template family.' })
+    + event('response.completed', { response: answer('responses', { text: 'Done' }) });
+  const thoughts = [];
+  await complete({ profile: { protocol: 'responses', baseUrl: 'https://fixture.invalid/v1', model: 'fixture' }, history: [], system: '', onThinking: text => thoughts.push(text), fetcher: async () => new Response(stream, { headers: { 'content-type': 'text/event-stream' } }) });
+  assert.equal(thoughts.join(''), 'The templated descriptions come in two families:\nThe generated template family.');
+});
+
 test('reasoning display never exposes encrypted content, signatures, or redacted thoughts', () => {
   assert.equal(reasoningText([{ type: 'reasoning', encrypted_content: secret }, { type: 'redacted_thinking', data: secret }, { type: 'thought', signature: secret }]), '');
   assert.equal(reasoningText({ parts: [{ thoughtSignature: secret }] }), '');

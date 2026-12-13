@@ -4,7 +4,11 @@ permissions:
   contents: read
 jobs:
   cli:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: cli
@@ -17,10 +21,15 @@ jobs:
           cache-dependency-path: cli/package-lock.json
       - run: npm ci --registry=https://registry.npmjs.org
       - run: npm run check
+      - run: node ../scripts/release-gate.mjs --metadata-only
       - run: npm test
       - run: npm pack --ignore-scripts
   desktop:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: desktop
@@ -35,9 +44,12 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: xvfb-run -a npm run smoke
+        if: runner.os == 'Linux'
+      - run: npm run smoke
+        if: runner.os == 'Windows'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-smoke-screenshots
+          name: desktop-smoke-screenshots-${{ matrix.os }}
           path: .artifacts/desktop-smoke*.png
           if-no-files-found: ignore

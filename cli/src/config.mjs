@@ -3,8 +3,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateReasoningConfig } from './reasoning-config.mjs';
+import { contextMetadata } from './model-context.mjs';
+import { migrateDocument } from './migrations.mjs';
 
-export const VERSION = '0.9.9.2';
+export const VERSION = '0.9.9.3';
 export const DEFAULT_MAX_STEPS = 30;
 export const DEFAULT_MAX_RETRIES = 5;
 export function validateMaxRetries(value) {
@@ -73,8 +75,14 @@ async function writeAtomicJson(path, serialized) {
   if (process.platform !== 'win32') await chmod(path, 0o600);
 }
 export async function loadConfig() {
-  const config = await readJson(configPath(), defaults());
-  if (config.version !== 1 || !config.profiles || Array.isArray(config.profiles) || typeof config.profiles !== 'object' || !Object.hasOwn(config.profiles, config.activeProfile)) throw new Error(`Invalid configuration in ${configPath()}`);
+  const config = await migrateDocument(configPath(), await readJson(configPath(), defaults()), value => {
+    if (value.version !== 1 || !value.profiles || Array.isArray(value.profiles) || typeof value.profiles !== 'object') throw new Error(`Invalid configuration in ${configPath()}`);
+  });
+  if (config.version !== 1 || !config.profiles || Array.isArray(config.profiles) || typeof config.profiles !== 'object') throw new Error(`Invalid configuration in ${configPath()}`);
+  if (!Object.hasOwn(config.profiles, config.activeProfile)) config.activeProfile = Object.keys(config.profiles)[0] || null;
+  const profileErrors = {};
+  for (const [name, profile] of Object.entries(config.profiles)) { try { validateProfile(profile); } catch (error) { profileErrors[name] = error.message; } }
+  Object.defineProperty(config, 'profileErrors', { value: profileErrors, configurable: true });
   const credentials = await readJson(credentialsPath(), { version: 1, profiles: {} });
   if (config.maxSteps !== undefined) validateMaxSteps(config.maxSteps);
   if (credentials.version !== 1 || !credentials.profiles || Array.isArray(credentials.profiles) || typeof credentials.profiles !== 'object') throw new Error(`Invalid credentials file: ${credentialsPath()}`);
@@ -152,6 +160,7 @@ export function validateProfile(profile) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('API URL must use http(s), without credentials, query, or fragment.');
   if (profile.maxTokens !== undefined && (!Number.isInteger(profile.maxTokens) || profile.maxTokens < 1)) throw new Error('maxTokens must be a positive integer.');
   if (profile.contextWindow !== undefined && (!Number.isInteger(profile.contextWindow) || profile.contextWindow < 4096)) throw new Error('contextWindow must be an integer of at least 4096 tokens.');
+  if (profile.modelContexts !== undefined && (!profile.modelContexts || Array.isArray(profile.modelContexts) || typeof profile.modelContexts !== 'object' || Object.entries(profile.modelContexts).some(([id, limits]) => !id || id.length > 512 || !limits || typeof limits !== 'object' || Array.isArray(limits) || !contextMetadata(limits) || Object.entries(limits).some(([key, value]) => !['contextWindow', 'inputTokenLimit', 'outputTokenLimit'].includes(key) || !Number.isSafeInteger(value) || value < 4096 || value > 100000000)))) throw new Error('Invalid discovered model context limits.');
   if (profile.contextWindow !== undefined && (profile.maxTokens || 8192) >= profile.contextWindow) throw new Error('maxTokens must be smaller than contextWindow (default output reservation: 8192).');
   if (profile.requestTimeoutMs !== undefined && (!Number.isInteger(profile.requestTimeoutMs) || profile.requestTimeoutMs < 1000 || profile.requestTimeoutMs > 3600000)) throw new Error('requestTimeoutMs must be an integer between 1000 and 3600000.');
   if (profile.apiKeyEnv !== undefined && !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(profile.apiKeyEnv)) throw new Error('apiKeyEnv must be an environment variable name, not an API key.');

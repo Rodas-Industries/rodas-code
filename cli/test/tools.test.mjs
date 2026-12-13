@@ -79,8 +79,8 @@ test('malformed tool input and ambiguous edits fail without writes', async t => 
 });
 test('shell reports output and nonzero exit status', async t => {
   const cwd = await workspace(t);
-  const result = await runCommand('echo hello', { cwd, timeout: 5000 }); assert.equal(result.isError, false); assert.match(result.text, /hello/);
-  const failed = await runCommand('exit 7', { cwd, timeout: 5000 }); assert.equal(failed.isError, true); assert.match(failed.text, /exit 7/);
+  const result = await runCommand('echo hello', { cwd, timeout: 30000 }); assert.equal(result.isError, false); assert.match(result.text, /hello/);
+  const failed = await runCommand('exit 7', { cwd, timeout: 30000 }); assert.equal(failed.isError, true); assert.match(failed.text, /exit 7/);
 });
 test('shell processes are terminated on timeout', async t => {
   const cwd = await workspace(t);

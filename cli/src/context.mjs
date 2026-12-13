@@ -1,7 +1,8 @@
 import { buildRequest, complete } from './providers.mjs';
+import { modelContext } from './model-context.mjs';
+export { DEFAULT_CONTEXT_WINDOW } from './model-context.mjs';
 
 
-export const DEFAULT_CONTEXT_WINDOW = 128000;
 const estimate = value => Math.ceil(Buffer.byteLength(JSON.stringify(value), 'utf8') / 3);
 const identity = profile => JSON.stringify([profile.baseUrl, profile.protocol, profile.model]);
 export function tokenUsage(usage = {}, protocol) {
@@ -14,11 +15,12 @@ export function contextInfo({ profile, session, system = '', tools = [] }) {
   const previous = session.context;
   const calibrated = previous?.identity === identity(profile) && Number.isFinite(previous.input);
   const used = Math.max(0, calibrated ? previous.input + estimated - previous.estimated : estimated);
-  const window = profile.contextWindow || DEFAULT_CONTEXT_WINDOW;
+  const limits = modelContext(profile);
+  const window = limits.window;
   const reserved = profile.maxTokens || 8192;
-  const budget = Math.max(1, window - reserved);
+  const budget = Math.max(1, Math.min(window - reserved, limits.inputTokenLimit || Infinity));
   const left = Math.max(0, budget - used);
-  return { used, estimated, window, reserved, budget, left, percentLeft: Math.floor(left / budget * 100), fallback: !profile.contextWindow, compactions: session.compactions?.length || 0 };
+  return { used, estimated, window, reserved, budget, left, percentLeft: Math.floor(left / budget * 100), source: limits.source, fallback: limits.fallback, compactions: session.compactions?.length || 0 };
 }
 export function recordContext(session, profile, info, usage) {
   const counts = tokenUsage(usage, profile.protocol);
@@ -56,7 +58,7 @@ export async function compactSession({ profile, session, system = '', tools = []
   const removed = session.history.slice(0, cut), tail = session.history.slice(cut);
   const summaryMax = Math.min(profile.maxTokens || 4096, 4096, Math.floor(before.budget * 0.15));
   const summaryProfile = { ...profile, maxTokens: summaryMax };
-  const capacity = before.window - summaryMax;
+  const capacity = Math.min(before.window - summaryMax, modelContext(profile).inputTokenLimit || Infinity);
   if (capacity < 2048) throw new Error('Context window is too small to compact. Increase contextWindow or lower maxTokens.');
   await beforeCompact({ before, trigger: force ? 'manual' : 'automatic' });
   onCompact({ state: 'started', before });

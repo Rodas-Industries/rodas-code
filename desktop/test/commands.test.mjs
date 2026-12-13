@@ -11,4 +11,6 @@ test('desktop commands resolve locally with skill and configuration arguments in
   assert.equal(parseCommand('/skillz'), null);
   assert.ok(parseCommand('/retry unexpected').error);
   assert.equal(parseCommand('/continue').action, parseCommand('/retry').action);
+  assert.deepEqual(parseCommand('/compact'), { action: 'compact', argument: '' });
+  assert.ok(parseCommand('/compact unexpected').error);
 });

@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runAgent } from '../src/agent.mjs';
-import { newSession } from '../src/session.mjs';
-import { workspace, server, answer, wire } from './helpers.mjs';
+import { newSession, sessionMarkdown } from '../src/session.mjs';
+import { workspace, server, answer, wire, event } from './helpers.mjs';
 
 for (const protocol of ['messages', 'responses', 'chat-completions', 'gemini', 'gemini-interactions']) {
   test(`${protocol}: end-to-end agent writes a file and sends native tool output back`, async t => {
@@ -70,4 +70,34 @@ test('cancellation after one tool still pairs remaining tool calls with errors',
   const data = answer('responses', { tool: { name: 'list_files', arguments: { path: '.', recursive: false } } }); data.output.push({ ...data.output[0], id: 'fc_2', call_id: 'tool_2' });
   await assert.rejects(runAgent({ profile, session, prompt: 'List', cwd, signal: controller.signal, persist: async () => {}, fetcher: async () => Response.json(data), onResult: () => controller.abort(new Error('Cancelled')) }), /Cancelled/);
   assert.equal(session.history.filter(t => t.role === 'tool').length, 2); assert.equal(session.history.at(-1).isError, true);
+});
+test('interrupted streamed output is persisted before retry and survives export', async t => {
+  const cwd = await workspace(t);
+  const profile = { name: 'retry', protocol: 'responses', model: 'retry-model', baseUrl: 'http://fixture', maxRetries: 1 };
+  const session = newSession(profile, cwd);
+  let requests = 0;
+  const saves = [];
+  const baseUrl = await server(t, (_req, res) => {
+    requests++;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (requests === 1) {
+      res.end(event('response.output_text.delta', { delta: 'Draft before disconnect' }));
+      return;
+    }
+    res.end(wire('responses', answer('responses', { text: 'Completed after retry' })));
+  });
+  profile.baseUrl = baseUrl;
+  await runAgent({
+    profile, session, prompt: 'Finish the task', cwd, persist: async value => saves.push(structuredClone(value)),
+    fetcher: fetch, waitForRetry: async () => {},
+  });
+  assert.equal(requests, 2);
+  assert.equal(session.history.filter(turn => turn.interruptedResponse).length, 1);
+  const interrupted = session.history.find(turn => turn.interruptedResponse);
+  assert.equal(interrupted.role, 'user');
+  assert.equal(interrupted.interruptedResponse.text, 'Draft before disconnect');
+  assert.equal(session.history.at(-1).text, 'Completed after retry');
+  assert.ok(saves.some(value => value.history.some(turn => turn.interruptedResponse)));
+  assert.match(sessionMarkdown(session), /## Interrupted response saved/);
+  assert.match(sessionMarkdown(session), /Draft before disconnect/);
 });

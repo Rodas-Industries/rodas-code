@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { ensureDaemon, discoverDaemon, daemonRequest, manageDaemon, DaemonTask, findActiveTask, stopTask, daemonPath } from '../src/daemon-client.mjs';
+import { ensureDaemon, discoverDaemon, daemonRequest, manageDaemon, DaemonTask, findActiveTask, stopTask, daemonPath, DAEMON_CAPABILITIES } from '../src/daemon-client.mjs';
 import { newSession } from '../src/session.mjs';
 import { SessionLeases } from '../src/session-lock.mjs';
 import { defaults, PRESETS, resolveProfile, upsertKey, atomicJson } from '../src/config.mjs';
@@ -69,13 +69,35 @@ test('upgrading an old daemon preserves active tasks and replaces it automatical
   const baseUrl = await server(t, (req, res) => {
     if (req.url === '/shutdown') { shutdowns++; stopped = true; res.end('{}'); return; }
     res.writeHead(stopped ? 404 : 200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ protocol: 1, version: '0.9.0', pid: process.pid, active }));
+    res.end(JSON.stringify({ protocol: 1, version: '0.9.9.3', capabilities: DAEMON_CAPABILITIES.filter(item => !['background-tools', 'model-context-defaults'].includes(item)), pid: process.pid, active }));
   });
   await atomicJson(daemonPath(), { port: Number(new URL(baseUrl).port), token: 'fixture-token-000000000000000000000000000', pid: process.pid });
   await assert.rejects(ensureDaemon(), /Existing tasks are still running/); assert.equal(shutdowns, 0);
   active = 0; const updated = await ensureDaemon();
   assert.ok(updated.capabilities.includes('gemini')); assert.equal(shutdowns, 1);
+  assert.ok(updated.capabilities.includes('background-tools'));
+  assert.ok(updated.capabilities.includes('model-context-defaults'));
   assert.notEqual(updated.pid, process.pid);
+});
+
+test('daemon exposes background tools and returns completed results to the model', async t => {
+  const cwd = await environment(t);
+  let requests = 0;
+  let sawReport = false;
+  const baseUrl = await server(t, (req, res, payload) => {
+    const names = payload.tools.map(tool => tool.name);
+    for (const name of ['start_background', 'background_status', 'cancel_background']) assert.ok(names.includes(name));
+    sawReport ||= JSON.stringify(payload).includes('Background tool results');
+    requests++;
+    const data = answer('responses', requests === 1 ? { tool: { name: 'start_background', arguments: { tool: 'list_files', arguments_json: JSON.stringify({ path: '.', recursive: false }) } } } : { text: 'Done.' });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(data));
+  });
+  const profile = { name: 'fixture', model: 'gemini-4-carbon', protocol: 'responses', baseUrl, authMode: 'none' };
+  const session = newSession(profile, cwd);
+  await new DaemonTask({ profile, session, cwd, prompt: 'Inspect files independently', maxSteps: 5, mode: 'read-only' }).run();
+  assert.equal(sawReport, true);
+  assert.ok(session.history.some(turn => turn.backgroundReports?.[0]?.status === 'completed'));
 });
 test('detaching and reconnecting preserve a surviving generation without another API request', async t => {
   const cwd = await environment(t); let response, requests = 0;

@@ -19,6 +19,14 @@ export class KeyVault {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid desktop key vault.');
     return data;
   }
+  async removeProvider(provider) {
+    config.validateKeyName(provider);
+    const entries = await this.entries();
+    if (!Object.hasOwn(entries, provider)) return;
+    delete entries[provider];
+    const buffer = this.encryption.encryptStringAsync ? await this.encryption.encryptStringAsync(JSON.stringify(entries)) : this.encryption.encryptString(JSON.stringify(entries));
+    await config.atomicJson(this.file, buffer.toString('base64'));
+  }
   async save(provider, name, value) {
     await this.initialize();
     if (!this.available()) throw new Error('OS key storage is unavailable. Use an environment variable or configure the CLI instead.');

@@ -7,6 +7,10 @@ import { groupTranscript, toolBatches } from './transcript.mjs';
 import { useConversationScroll } from './use-conversation-scroll.jsx';
 import { commands, parseCommand } from './commands.mjs';
 import { McpSettings } from './mcp-settings.jsx';
+import { WorkspacePanel, TerminalPanel } from './workspace-panel.jsx';
+import { DesktopPreferences, AgentPreferences } from './desktop-settings.jsx';
+import { DESKTOP_DEFAULTS } from '../electron/preferences.mjs';
+import { ReleaseDetails } from './release-details.jsx';
 import './styles.css';
 
 const api = window.rodas;
@@ -43,6 +47,8 @@ function Modal({ title, subtitle, children, close, wide = false }) {
 }
 function Message({ turn, grouped = false, onDelete }) {
   const [copied, setCopied] = useState(false);
+  if (turn.interruptedResponse) return <details className="tool-card interrupted-response"><summary><MessageSquare size={14}/><span>Interrupted response saved</span>{turn.interruptedResponse.attempt && <small>Attempt {turn.interruptedResponse.attempt}</small>}<ChevronDown size={14}/></summary><div className="interrupted-body"><div className="markdown"><Markdown>{turn.interruptedResponse.text || '(No response text)'}</Markdown></div>{turn.interruptedResponse.thinking && <Thinking text={turn.interruptedResponse.thinking}/>}<p className="field-hint">{turn.interruptedResponse.reason}</p><p className="field-hint">Saved for reference. Draft tool calls were not executed.</p></div></details>;
+  if (turn.source === 'harness' && turn.backgroundReports?.length) return <details className="tool-group"><summary><Terminal size={14}/><span>{turn.backgroundReports.length} background {turn.backgroundReports.length === 1 ? 'result' : 'results'}</span><ChevronDown size={14}/></summary><div>{turn.backgroundReports.map(task => <Message key={task.id} grouped turn={{ role: 'tool', name: task.tool, text: task.result?.text || task.status, isError: task.result?.isError }}/>)}</div></details>;
   if (turn.role === 'tool') return <details className={'tool-card ' + (turn.isError ? 'failed' : '')}>
     <summary><Terminal size={14}/><span>{turn.name || 'Tool result'}</span>{turn.change && <span className="diff-count"><b>+{turn.change.added}</b><i>-{turn.change.removed}</i></span>}<span className="tool-status">{turn.isError ? 'Failed' : 'Complete'}</span><ChevronDown size={14}/></summary>
     {turn.change && <div className="diff"><div className="diff-path"><FileCode2 size={14}/>{turn.change.path}</div><pre>{turn.change.diff?.split('\n').map((line, i) => <span key={i} className={line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : ''}>{line}{'\n'}</span>)}</pre></div>}
@@ -73,6 +79,7 @@ function ToolGroups({ batches }) {
   return <details className="tool-group"><summary><Terminal size={14}/><span>{calls.length} tool {calls.length === 1 ? 'call' : 'calls'}</span>{failures > 0 && <span className="tool-status">{failures} failed</span>}<ChevronDown size={14}/></summary><div>{batches.map((batch, index) => batch.turns.length > 1 ? <details className="tool-batch" key={batch.key}><summary><Terminal size={13}/><span>Batch {index + 1}</span><span className="tool-status">{batch.turns.length} calls</span><ChevronDown size={14}/></summary><div>{batch.turns.map((turn, i) => <Message key={turn.callId || i} turn={turn} grouped/>)}</div></details> : <Message key={batch.key} turn={batch.turns[0]} grouped/>)}</div></details>;
 }
 function ProviderSettings({ state, call, close, openMcp }) {
+  const [section, setSection] = useState('providers');
   const [selected, setSelected] = useState(state.session?.profile || state.activeProfile), [form, setForm] = useState({}), [busy, setBusy] = useState(false), [notice, setNotice] = useState(''), [discovery, setDiscovery] = useState(null);
   useEffect(() => {
     const p = state.providers.find(item => item.name === selected);
@@ -92,12 +99,18 @@ function ProviderSettings({ state, call, close, openMcp }) {
     catch (error) { setNotice(error.message); }
     setBusy(false);
   }
+  async function remove() {
+    setBusy(true);
+    const result = await call('deleteProvider', { name: selected });
+    if (result && !result.providers.some(item => item.name === selected)) setSelected(result.activeProfile || '');
+    setBusy(false);
+  }
   const known = form.knownModels || form.enabledModels || [];
   const providerModels = discovery?.allModels.filter(item => item.provider === selected) || [];
   const unseen = providerModels.filter(item => !known.includes(item.id));
-  return <Modal title="Settings" subtitle="Your providers, models, and keys in one place." close={close} wide>
-    <button className="secondary-button" onClick={openMcp}>MCP servers and tools</button><button className="secondary-button" onClick={() => call('checkUpdates')}>Check for Desktop updates</button><p className="field-hint">Update status: {state.update?.status || 'idle'} {state.update?.error || ''}</p>
-    <div className="settings-layout"><nav className="settings-nav"><div className="section-label">PROVIDERS</div>{state.providers.map(p => <button key={p.name} className={selected === p.name ? 'selected' : ''} onClick={() => setSelected(p.name)}><span className="provider-dot"/>{p.label}</button>)}<button onClick={() => setSelected('')}><Plus size={14}/> Add provider</button><div className="settings-note"><ShieldCheck size={16}/><p>New desktop keys use your OS key store. Existing CLI keys remain usable.</p></div></nav>
+  return <Modal title="Settings" subtitle="Make Rodas work the way you do." close={close} wide>
+    <nav className="settings-tabs" aria-label="Settings sections">{[['providers', 'Providers'], ['appearance', 'Appearance'], ['chat', 'Chat & startup'], ['agent', 'Agent'], ['updates', 'Updates']].map(([id, label]) => <button key={id} aria-current={section === id ? 'page' : undefined} className={section === id ? 'selected' : ''} onClick={() => setSection(id)}>{label}</button>)}<button onClick={openMcp}>MCP</button></nav>
+    {section === 'providers' ? <div className="settings-layout"><nav className="settings-nav"><div className="section-label">PROVIDERS</div>{state.providers.map(p => <button key={p.name} className={selected === p.name ? 'selected' : ''} onClick={() => setSelected(p.name)}><span className="provider-dot"/>{p.label}</button>)}<button onClick={() => setSelected('')}><Plus size={14}/> Add provider</button><div className="settings-note"><ShieldCheck size={16}/><p>New desktop keys use your OS key store. Existing CLI keys remain usable.</p></div></nav>
       <form className="provider-form" onSubmit={save}>
         <div className="form-title"><KeyRound size={19}/><h3>{selected ? form.label : 'Add a provider'}</h3><span className="tag">Native API</span></div>
         {!selected && <label>Start from<select value="" onChange={event => { const preset = state.presets[event.target.value]; if (preset) setForm(current => ({ ...current, ...preset, name: event.target.value })); }}><option value="" disabled>Choose a preset</option>{Object.entries(state.presets).map(([id,p]) => <option key={id} value={id}>{p.label}</option>)}</select></label>}
@@ -116,9 +129,9 @@ function ProviderSettings({ state, call, close, openMcp }) {
           {discovery?.errors.filter(item => item.provider === selected).map(item => <p className="inline-error" key={item.provider}>{item.message}</p>)}
         </details>}
         {notice && <p role="status" className="save-notice">{notice}</p>}
-        <div className="form-actions"><span><ShieldCheck size={13}/> Keys never reach the conversation.</span><button className="primary-button" disabled={busy}>{busy ? 'Saving...' : 'Save provider'}</button></div>
+        <div className="form-actions"><span><ShieldCheck size={13}/> Keys never reach the conversation.</span>{selected && <button type="button" className="secondary-button" disabled={busy} onClick={remove}>Delete provider</button>}<button className="primary-button" disabled={busy}>{busy ? 'Saving...' : 'Save provider'}</button></div>
       </form>
-    </div>
+    </div> : section === 'agent' ? <AgentPreferences state={state} call={call}/> : <DesktopPreferences key={section} section={section} state={state} call={call}/>}
   </Modal>;
 }
 function Permissions({ state, call, close }) {
@@ -157,6 +170,8 @@ function Configuration({ state, call, close }) {
   return <Modal title="Configuration" subtitle={'Request settings for ' + provider + '. Changes apply to the next turn.'} close={close}><form className="retry-form" onSubmit={async event => { event.preventDefault(); setPending(true); await call('configure', { key: 'maxRetries', value: Number(value) }); setPending(false); }}><label>Maximum provider retries<input type="number" min="0" max="20" step="1" required value={value} onChange={event => setValue(event.target.value)}/></label><p className="field-hint">Retry every failed model request, including authentication, validation, network, malformed response, and interrupted stream errors. Zero disables retries. Default waits are 1, 2, 4, 8, and 16 seconds, with server Retry-After used only above one second and capped at 30 seconds. Cancellation stops retries. Completed tools are preserved.</p><div className="form-actions"><button type="button" className="secondary-button" disabled={pending} onClick={async () => { const result = await call('configure', { key: 'maxRetries', value: 'default' }); if (result) setValue(5); }}>Reset to 5</button><button className="primary-button" disabled={pending}>Save retries</button></div></form></Modal>;
 }
 function App() {
+  const [recapText, setRecapText] = useState('');
+  const [workspaceOpen, setWorkspaceOpen] = useState(false), [terminalOpen, setTerminalOpen] = useState(false), [attachments, setAttachments] = useState([]), [skillOptions, setSkillOptions] = useState([]), [skillMenu, setSkillMenu] = useState(false);
   const [dismissedUpdate, setDismissedUpdate] = useState('');
   const [state, setState] = useState(null), [fatal, setFatal] = useState(''), [modal, setModal] = useState(null), [picker, setPicker] = useState(null), [toast, setToast] = useState('');
   const [draft, setDraft] = useState(''), [pastes, setPastes] = useState({}), [sending, setSending] = useState(false), [showThinking, setShowThinking] = useState(true), [inspector, setInspector] = useState(true), [seconds, setSeconds] = useState(0), [questionAnswer, setQuestionAnswer] = useState(''), [commandIndex, setCommandIndex] = useState(0);
@@ -164,6 +179,29 @@ function App() {
   const modelAnchor = useRef(), reasoningAnchor = useRef(), protocolAnchor = useRef();
   const closePicker = useCallback(() => setPicker(null), []);
   const busy = running(state?.status), session = state?.session;
+  const preferences = state?.desktopSettings || DESKTOP_DEFAULTS;
+  useEffect(() => { setShowThinking(preferences.showThinking); }, [preferences.showThinking]);
+  useEffect(() => { setInspector(preferences.showInspector); }, [preferences.showInspector]);
+  useEffect(() => {
+    const root = document.documentElement;
+    const query = window.matchMedia('(prefers-color-scheme: light)');
+    const apply = () => { root.dataset.theme = preferences.theme === 'system' ? query.matches ? 'light' : 'dark' : preferences.theme; };
+    apply();
+    query.addEventListener('change', apply);
+    return () => query.removeEventListener('change', apply);
+  }, [preferences.theme]);
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.density = preferences.density;
+    root.dataset.reducedMotion = String(preferences.reducedMotion);
+    root.dataset.wrapCode = String(preferences.wrapCode);
+    root.style.setProperty('--chat-font-size', preferences.chatFontSize + 'px');
+    root.style.setProperty('--code-font-size', preferences.codeFontSize + 'px');
+    root.style.setProperty('--accent-dark', { mint: '#9ed6bd', blue: '#8bbcff', violet: '#c4a3ff', amber: '#e2bd7c' }[preferences.accent]);
+    root.style.setProperty('--accent-light', { mint: '#26704c', blue: '#285eae', violet: '#7542ad', amber: '#855b14' }[preferences.accent]);
+  }, [preferences.density, preferences.reducedMotion, preferences.wrapCode, preferences.chatFontSize, preferences.codeFontSize, preferences.accent]);
+  const attach = path => setAttachments(current => current.includes(path) ? current : [...current, path].slice(0, 20));
+  useEffect(() => { setAttachments([]); setTerminalOpen(false); setWorkspaceOpen(false); }, [state?.project, session?.id]);
   const { scroll, content, onScroll, onWheel, showLatest, jumpToLatest } = useConversationScroll(session?.id || state?.project);
   useEffect(() => { setPicker(null); }, [busy, session?.id, modal]);
   async function call(action, args = {}) {
@@ -197,6 +235,8 @@ function App() {
   useEffect(() => { setCommandIndex(0); }, [draft]);
   useEffect(() => { document.querySelector('.command-menu > .selected')?.scrollIntoView({ block: 'nearest' }); }, [commandIndex, suggestions.length]);
   async function command(action, argument = '') {
+    if (action === 'compact') { if (sending) return; setSending(true); try { await call('compact'); } finally { setSending(false); } }
+    if (action === 'recap') { setRecapText('Generating recap with the selected model...'); setModal('recap'); const result = await call('recap'); setRecapText(result?.text || 'Unable to generate recap. Check the error notification.'); }
     if (action === 'protocol') {
       if (busy) { setToast('Change API protocol after the current turn finishes.'); return; }
       if (argument.trim()) { if (!await call('setProtocol', { protocol: argument.trim() })) return; }
@@ -222,11 +262,13 @@ function App() {
     }
     else if (action === 'continue') { if (sending) return; setSending(true); await call('continueTask'); setSending(false); }
     else if (action === 'stop') { if (busy) await call('cancel'); else setToast('No task is running.'); }
-    else if (action === 'thinking') setShowThinking(value => !value);
+    else if (action === 'thinking') await call('saveDesktopSettings', { settings: { showThinking: !showThinking } });
     else if (action === 'new') await call('newSession');
     else if (action === 'plan' || action === 'edit') { if (!session) await call('newSession'); await call('setMode', { mode: action }); }
     else if (action === 'clearqueue') await call('clearQueue');
     else if (action === 'export') { const result = await call('export'); if (result?.path) setToast('Exported to ' + result.path); }
+    else if (action === 'backup') { const result = await call('backup'); if (result?.path) setToast('Backup saved to ' + result.path); }
+    else if (action === 'importBackup') await call('importBackup');
     setDraft('');
   }
   async function send(timing = 'steer') {
@@ -241,8 +283,8 @@ function App() {
     setSending(true);
     const text = Object.entries(pastes).reduce((text, [token, value]) => text.replaceAll(token, value), draft);
     jumpToLatest();
-    const result = await call('send', { text, timing });
-    if (result) { setDraft(''); setPastes({}); }
+    const result = await call('send', { text, timing, attachments });
+    if (result) { setDraft(''); setPastes({}); setAttachments([]); }
     setSending(false); input.current?.focus();
   }
   function keydown(event) {
@@ -250,7 +292,7 @@ function App() {
     if (suggestions.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); setCommandIndex(i => (i + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length); return; }
     if (event.key === 'Tab' && suggestions.length) { event.preventDefault(); if (!draft.trim().includes(' ')) setDraft(suggestions[commandIndex][0]); return; }
     if (event.key === 'Tab' && busy && draft.trim()) { event.preventDefault(); send('after'); return; }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && (preferences.sendShortcut === 'enter' || event.ctrlKey || event.metaKey)) { event.preventDefault(); send(); }
     if (event.key === 'Escape' && busy) { event.preventDefault(); call('cancel'); }
   }
   if (fatal) return <div className="fatal"><span className="brand-glyph">◇</span><h1>Rodas couldn’t open</h1><p>{fatal}</p><button onClick={() => location.reload()}>Try again</button></div>;
@@ -268,6 +310,7 @@ function App() {
     {state.tool && <details className="live-tool"><summary><Terminal size={13}/> {state.tool.name}</summary><pre>{JSON.stringify(state.tool.arguments, null, 2)}</pre></details>}
   </>;
   return <div className="app-shell">
+    {modal === 'recap' && <Modal title="Conversation recap" close={() => setModal(null)} wide><pre style={{ whiteSpace: 'pre-wrap', overflow: 'auto', maxHeight: '65vh' }}>{recapText}</pre></Modal>}
     <div className="titlebar"><div className="brand"><span className="brand-glyph">◇</span>RODAS <span>DESKTOP</span></div><div className="titlebar-center">{state.project || 'Chat without a project'}</div><span className="preview-label">{state.version.split(' ')[0]} preview</span></div>
     <div className="workspace">
       <aside className="sidebar"><div className="project-area"><button className="project-button" onClick={() => call('chooseProject')}><span className="project-icon"><Folder size={19}/></span><span><small>WORKSPACE</small><strong>{basename(state.project)}</strong></span><ChevronDown size={15}/></button>{state.projects.length > 1 && <select aria-label="Recent projects" value={state.project || ''} onChange={e => call('selectProject', { path: e.target.value })}>{state.projects.map(path => <option key={path} value={path}>{basename(path)}</option>)}</select>}<button className="secondary-button" onClick={() => call('useChatWorkspace')}>Chat without a project</button></div>
@@ -276,17 +319,22 @@ function App() {
         <nav className="conversations" aria-label="Conversations">{sessionList.map(item => { const task = state.tasks.find(t => t.id === item.id && running(t.status)); return <div key={item.id} className={'conversation-row ' + (session?.id === item.id ? 'selected' : '')}><button className="conversation-select" onClick={() => call('openSession', { id: item.id })}>{task ? <span className="live-dot"/> : <MessageSquare size={14}/>}<span>{item.title}</span>{task?.waiting > 0 && <span className="waiting-dot"/>}</button><IconButton title={'Delete conversation: ' + item.title} className="icon-button delete-conversation" onClick={async () => { const result = await call('deleteSession', { id: item.id }); if (result && !result.sessions.some(entry => entry.id === item.id)) { delete drafts.current[item.id]; try { localStorage.removeItem('rodas-draft:' + item.id); } catch {} } }}><Trash2 size={14}/></IconButton></div>; })}{!sessionList.length && <p className="sidebar-empty">Your conversations will appear here.</p>}</nav>
         <div className="sidebar-bottom"><div className="engine-status"><span className="status-dot"/><div><strong>Shared Rodas engine</strong><small>CLI {state.engineVersion} · Desktop preview</small></div></div><button onClick={() => setModal('skills')}><Sparkles size={16}/> Skills <span>{session?.skills?.length || 0} active</span></button><button onClick={() => setModal('mcp')}><Terminal size={16}/> MCP <span>Servers & tools</span></button><button onClick={() => setModal('settings')}><Settings2 size={16}/> Settings <span>Providers & keys</span></button><button onClick={() => setModal('help')}><CircleHelp size={16}/> Shortcuts & help</button></div>
       </aside>
+      {workspaceOpen && state.project && <WorkspacePanel project={state.project} sessionId={session?.id} busy={busy} call={call} attach={attach} close={() => setWorkspaceOpen(false)}/>}
       <main className="main-pane"><header className="conversation-header"><div><span className="breadcrumb">{basename(state.project)} <ChevronRight size={12}/></span><strong>{session?.title || 'New conversation'}</strong></div><div className="header-actions">{session?.taskMode === 'plan' && <span className="plan-badge">PLAN MODE</span>}<IconButton title="Export conversation" disabled={!session} onClick={() => command('export')}><Download size={16}/></IconButton><IconButton title={inspector ? 'Hide task details' : 'Show task details'} onClick={() => setInspector(!inspector)}>{inspector ? <PanelRightClose size={17}/> : <PanelRightOpen size={17}/>}</IconButton></div></header>
         <div className="conversation-scroll" ref={scroll} onScroll={onScroll} onWheel={onWheel} tabIndex={0} aria-label="Conversation transcript">
           <div className="conversation-content" ref={content}>
             {!session?.history.length && !busy && <div className="welcome"><div className="welcome-project"><FolderOpen size={18}/>{state.project ? basename(state.project) : 'Rodas Desktop'}</div><h1>What would you like to work on?</h1><p>Ask a question, make a change, or start with a plan.</p><div className="starter-grid">{[['Explore the project', 'Explore the codebase and explain its architecture, entry points, and how to run its tests.', FolderOpen, 'Find your way around the code'], ['Build a feature', 'Help me build a new feature. First inspect this project and ask me what I want to create.', Code2, 'Turn an idea into working code'], ['Review changes', 'Review this project for a concrete bug. Explain the issue and propose a fix with tests.', Search, 'Look for bugs and missing tests'], ['Plan a task', 'Inspect this project and help me plan the next improvement. Ask what I want to work on first.', GitBranch, 'Work through the approach first']].map(([title,prompt,Icon,description]) => <button key={title} onClick={async () => { if (title === 'Plan a task' && state.project) { if (!session) await call('newSession'); await call('setMode', { mode: 'plan' }); } setDraft(prompt); input.current?.focus(); }}><Icon size={18}/><span><strong>{title}</strong><small>{description}</small></span><ChevronRight size={14}/></button>)}</div>{!state.project && <button className="open-project-cta" onClick={() => call('chooseProject')}><FolderOpen size={15}/> Open a project</button>}</div>}
             {groups.map((group, index) => group.type === 'user' ? <Message key={group.key} turn={group.turn} onDelete={!busy && Number.isInteger(group.turn.deleteIndex) ? () => call('deleteFailedMessage', { sessionId: session.id, index: group.turn.deleteIndex, text: group.turn.text }) : undefined}/> : <ResponseGroup key={group.key} turns={group.turns} session={session} live={hasLive && index === groups.length - 1}>{hasLive && index === groups.length - 1 && liveContent}</ResponseGroup>)}
-            {state.error && <div className="error-banner" role="alert"><strong>Task needs attention</strong><p>{state.error}</p><span>Your saved conversation is preserved. Review the result before sending another message.</span></div>}
+            {state.error && <div className="error-banner" role="alert"><strong>Task needs attention</strong><p>{state.error}</p><span>Your saved conversation is preserved. Review the result before continuing.</span>{!busy && <button className="secondary-button" onClick={() => call('continueTask')}>Continue from saved context</button>}</div>}
             {state.daemonWarning && <div className="error-banner"><p>{state.daemonWarning}</p></div>}
           </div>
         </div>
         {showLatest && <button className="jump-latest" onClick={jumpToLatest}><ArrowDown size={14}/> Jump to latest</button>}
+        {terminalOpen && <TerminalPanel state={state.terminal} call={call} close={() => setTerminalOpen(false)}/>}
         <div className="composer-area">
+          <div className="workspace-controls"><button disabled={!state.project} onClick={() => setWorkspaceOpen(value => !value)}><Folder size={14}/> Files & changes</button><button disabled={!state.project} onClick={async () => { if (!terminalOpen && !state.terminal?.running && !await call('terminalOpen')) return; setTerminalOpen(value => !value); }}><Terminal size={14}/> Terminal</button><button onClick={async () => { const result = await call('skills'); if (result) { setSkillOptions(result.entries); setSkillMenu(value => !value); } }}><Sparkles size={14}/> Mention skill</button></div>
+          {!!attachments.length && <div className="attachment-chips" aria-label="Attached files">{attachments.map(path => <span key={path} title={path}><FileCode2 size={13}/>{path}<button aria-label={'Remove attachment ' + path} onClick={() => setAttachments(current => current.filter(value => value !== path))}><X size={12}/></button></span>)}</div>}
+          {skillMenu && <div className="skill-mention-menu">{skillOptions.map(skill => <button key={skill.name} title={skill.description} onClick={() => { setDraft(value => value + (value && !/\s$/.test(value) ? ' ' : '') + '$' + skill.name + ' '); setSkillMenu(false); input.current?.focus(); }}>{'$' + skill.name}</button>)}</div>}
           {request && <div className="approval-card"><div className="approval-heading">{question ? <CircleHelp size={18}/> : <ShieldCheck size={18}/>}<strong>{question ? 'Rodas has a question' : 'Approval required'}</strong><span>{state.requests.length > 1 ? state.requests.length + ' pending' : question?.wait === false ? state.activity === 'Waiting for your answer' ? 'Independent work finished' : 'Working while you answer' : 'Waiting for you'}</span></div><p>{question?.question || request.args[0]}</p>{!question && <pre>{typeof request.args[1] === 'string' ? request.args[1] : JSON.stringify(request.args[1], null, 2)}</pre>}
             {question ? <><div className="question-options">{question.options?.map(option => <button key={option} onClick={() => call('reply', { id: request.id, value: option })}>{option}</button>)}</div><form className="question-answer" onSubmit={async e => { e.preventDefault(); if (await call('reply', { id: request.id, value: questionAnswer })) setQuestionAnswer(''); }}><input aria-label="Your answer" placeholder="Or type your answer..." value={questionAnswer} onChange={e => setQuestionAnswer(e.target.value)}/><button className="primary-button" disabled={!questionAnswer.trim()}>Answer</button><button type="button" className="text-button" onClick={() => call('reply', { id: request.id, value: null })}>Skip</button></form></> : <div className="approval-actions"><button className="secondary-button" onClick={() => call('reply', { id: request.id, value: false })}>Deny</button><button className="primary-button" onClick={() => call('reply', { id: request.id, value: true })}>Allow once</button></div>}
           </div>}
@@ -297,18 +345,20 @@ function App() {
             {session?.taskMode === 'plan' && <div className="plan-composer-label"><GitBranch size={13}/> PLAN MODE <span>Explore and plan. File changes are disabled.</span></div>}
             <textarea ref={input} aria-label="Message Rodas" placeholder={state.project ? busy ? 'Steer the task, or queue what comes next...' : 'Ask Rodas to build, fix, or explore...' : 'Ask a question or use your MCP tools...'} value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={keydown} onPaste={event => {
               const text = event.clipboardData.getData('text');
-              if (text.length < 800) return;
+              if (text.length < preferences.pasteThreshold) return;
               event.preventDefault(); const token = '[Pasted content ' + text.length.toLocaleString() + ' chars #' + Date.now().toString(36) + ']';
               const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd;
               setPastes(current => ({ ...current, [token]: text })); setDraft(current => current.slice(0, start) + token + current.slice(end));
             }} rows={2}/>
             <div className="composer-toolbar"><div className="composer-controls"><button ref={modelAnchor} className="model-button" disabled={busy} aria-label="Choose model" aria-haspopup="listbox" aria-expanded={picker === 'model'} title={'Provider: ' + (session?.profile || state.activeProfile)} onClick={() => setPicker(picker === 'model' ? null : 'model')}><span>{session?.model || state.providers.find(p => p.name === state.activeProfile)?.model || 'Select a model'}</span><ChevronDown size={12}/></button><button ref={reasoningAnchor} className="reasoning-button" disabled={busy || !state.reasoning?.model} aria-label={'Reasoning effort: ' + reasoningTitle(state.reasoning?.effort || 'default')} aria-haspopup="listbox" aria-expanded={picker === 'reasoning'} title="Reasoning effort" onClick={() => setPicker(picker === 'reasoning' ? null : 'reasoning')}><Brain size={14}/><span>{reasoningTitle(state.reasoning?.effort || 'default')}</span><ChevronDown size={12}/></button><button ref={protocolAnchor} className="reasoning-button" disabled={busy} aria-label="Choose API protocol" aria-haspopup="listbox" aria-expanded={picker === 'protocol'} title="API protocol for this model" onClick={() => setPicker(picker === 'protocol' ? null : 'protocol')}><Code2 size={14}/><span>{session?.protocol || state.providers.find(p => p.name === state.activeProfile)?.protocol || 'Protocol'}</span><ChevronDown size={12}/></button><button className={'mode-button ' + (session?.taskMode === 'plan' ? 'plan-active' : '')} onClick={async () => { if (!session) await call('newSession'); await call('setMode', { mode: session?.taskMode === 'plan' ? 'edit' : 'plan' }); }}><GitBranch size={13}/>{session?.taskMode === 'plan' ? 'Plan' : 'Edit'}<kbd>⇧ Tab</kbd></button></div><div className="send-controls">{busy && <IconButton title="Stop current turn (Esc)" onClick={() => call('cancel')}><Square size={14} fill="currentColor"/></IconButton>}<button className="send-button" aria-label={busy ? 'Send at next step' : 'Send message'} disabled={!draft.trim() || sending} onClick={() => send()}>{sending ? <LoaderCircle className="spin" size={18}/> : <ArrowUp size={19}/>}</button></div></div>
           </div>
-          <div className="composer-caption"><span><kbd>↵</kbd> {busy ? 'next step' : 'send'} <span className="caption-dot">·</span> <kbd>⇧ ↵</kbd> newline {busy && <><span className="caption-dot">·</span><kbd>Tab</kbd> queue after turn <span className="caption-dot">·</span><kbd>Esc</kbd> stop</>}</span><button onClick={() => setModal('permissions')}><ShieldCheck size={12}/>{session?.permission || 'ask'}</button></div>
+          <div className="composer-caption"><span><kbd>{preferences.sendShortcut === 'ctrl-enter' ? 'Ctrl / ⌘ ↵' : '↵'}</kbd> {busy ? 'next step' : 'send'} <span className="caption-dot">·</span> <kbd>⇧ ↵</kbd> newline {busy && <><span className="caption-dot">·</span><kbd>Tab</kbd> queue after turn <span className="caption-dot">·</span><kbd>Esc</kbd> stop</>}</span><button onClick={() => setModal('permissions')}><ShieldCheck size={12}/>{session?.permission || 'ask'}</button></div>
         </div>
       </main>
       {inspector && <aside className="inspector"><div className="inspector-title">TASK DETAILS <span className={'status-pill ' + (busy ? 'active' : '')}>{busy ? state.status : 'Ready'}</span></div><section><div className="section-label">ENVIRONMENT</div><div className="detail-pair"><span>Project</span><strong title={state.project}>{basename(state.project)}</strong></div><div className="detail-pair"><span>Provider</span><strong>{session?.profile || state.activeProfile}</strong></div><div className="detail-pair"><span>Protocol</span><strong>{session?.protocol || 'Not selected'}</strong></div><div className="detail-pair"><span>Mode</span><strong className={session?.taskMode === 'plan' ? 'plan-text' : ''}>{session?.taskMode === 'plan' ? 'Plan' : 'Edit'}</strong></div></section>
         <section><div className="section-label">CONTEXT & USAGE</div><div className="context-meter"><span style={{ width: Math.min(100, 100 - (state.context?.percentLeft ?? 100)) + '%' }}/></div><div className="context-info"><span>{state.context ? Math.max(0, state.context.percentLeft).toFixed(0) + '% context left' : 'Updates when a turn starts'}</span><span>{session?.compactions || 0} compactions</span></div><div className="usage-grid"><div><span>Input tokens</span><strong>{compact(session?.usage?.input)}</strong></div><div><span>Output tokens</span><strong>{compact(session?.usage?.output)}</strong></div></div></section>
+        {state.context && <section aria-label="Model context limits"><div className="detail-pair"><span>Context window</span><strong>{compact(state.context.window)}</strong></div><div className="detail-pair"><span>Output reserved</span><strong>{compact(state.context.reserved)}</strong></div><div className="detail-pair"><span>Limit source</span><strong>{state.context.source || 'Estimate'}</strong></div><p className="field-hint">Automatic compaction starts near 80% of the input budget. Original turns remain saved.</p></section>}
+        <ReleaseDetails state={state}/>
         {!!state.accountLines.length && <section title={state.accountDetails}><div className="section-label">RODAS ROUTER <button onClick={() => call('refreshAccount')}>Refresh</button></div>{state.accountLines.map((line,i) => <p className="account-line" key={i}>{line}</p>)}</section>}
         <section><div className="section-label">PLAN</div>{session?.plan?.length ? <ol className="plan-list">{session.plan.map((step,i) => <li key={i} className={step.status}><span>{step.status === 'complete' ? <Check size={12}/> : i + 1}</span><div>{step.title}<small>{step.status}</small></div></li>)}</ol> : <div className="inspector-empty"><GitBranch size={19}/><p>Plans appear here as Rodas breaks down the work.</p></div>}</section>
         <section><div className="section-label">SUBAGENTS <button onClick={() => setModal('permissions')}>Manage</button></div>{session?.subagents?.length ? session.subagents.map(child => <details className="child-agent" key={child.id}><summary><Users size={14}/>{child.name}<span>{child.status}</span></summary><p>{child.task}</p><pre>{child.report || child.error}</pre></details>) : <div className="inspector-empty"><Users size={19}/><p>{session?.subagentPermission === 'disabled' || !session ? 'Delegation is off. You decide when to enable it.' : 'Subagents are enabled for this conversation.'}</p></div>}</section>
@@ -328,7 +378,7 @@ function App() {
     {modal === 'skills' && <Skills state={state} call={call} close={() => setModal(null)}/>}
     {modal === 'config' && <Configuration state={state} call={call} close={() => setModal(null)}/>}
     {modal === 'resume' && <Modal title="Resume conversation" subtitle="Saved conversations in this workspace." close={() => setModal(null)}><div className="resume-list">{sessionList.map(item => <button key={item.id} className="secondary-button" onClick={async () => { if (await call('openSession', { id: item.id })) setModal(null); }}>{item.title}</button>)}{!sessionList.length && <p>No saved conversations yet.</p>}</div></Modal>}
-    {modal === 'status' && <Modal title="Conversation status" subtitle={session?.title || 'No conversation selected'} close={() => setModal(null)}><div className="session-status"><p>Status: {state.status}</p><p>Model: {session?.model || 'Not selected'}</p><p>Provider: {session?.profile || state.activeProfile}</p><p>Input tokens: {session?.usage?.input || 0} / Output tokens: {session?.usage?.output || 0}</p><p>Context left: {state.context ? Math.max(0, state.context.percentLeft).toFixed(0) + '%' : 'Available during a turn'} / Compactions: {session?.compactions || 0}</p><p>Active skills: {session?.skills?.join(', ') || 'None'}</p><h3>Queued messages</h3>{session?.pendingMessages?.length ? session.pendingMessages.map(item => <p key={item.id}>{item.timing === 'after' ? 'After turn: ' : 'Next step: '}{item.text}</p>) : <p>No queued messages.</p>}</div></Modal>}
+    {modal === 'status' && <Modal title="Conversation status" subtitle={session?.title || 'No conversation selected'} close={() => setModal(null)}><div className="session-status"><p>Status: {state.status}</p>{state.error && <p className='request-error'>{state.error}</p>}<p>Model: {session?.model || 'Not selected'}</p><p>Provider: {session?.profile || state.activeProfile}</p><p>Cumulative usage across requests: {session?.usage?.input || 0} input / {session?.usage?.output || 0} output tokens</p><p>Context left: {state.context ? Math.max(0, state.context.percentLeft).toFixed(0) + '%' : 'Available during a turn'} / Compactions: {session?.compactions || 0}</p><p>Active skills: {session?.skills?.join(', ') || 'None'}</p><ReleaseDetails state={state}/><h3>Queued messages</h3>{session?.pendingMessages?.length ? session.pendingMessages.map(item => <p key={item.id}>{item.timing === 'after' ? 'After turn: ' : 'Next step: '}{item.text}</p>) : <p>No queued messages.</p>}</div></Modal>}
     {modal === 'help' && <Modal title="Make yourself at home" subtitle="A few shortcuts to keep you moving." close={() => setModal(null)}><div className="help-list">{[['Enter', 'Send a message, or steer at the next step'], ['Shift + Enter', 'Insert a new line'], ['Tab while running', 'Queue your message after this turn'], ['Shift + Tab', 'Switch between Plan and Edit'], ['Esc in composer', 'Stop the current turn'], ['/', 'Browse commands; Tab to complete'], ['↑ / ↓ in model picker', 'Choose a model; Enter to select']].map(([keys, text]) => <div key={keys}><kbd>{keys}</kbd><span>{text}</span></div>)}</div><p className="help-note">Desktop and CLI share providers, sessions, tools, MCP, hooks, and skills. New desktop keys use a separate encrypted vault. This is an early desktop preview.</p></Modal>}
   </div>;
 }

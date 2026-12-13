@@ -32,6 +32,7 @@ export class DesktopUpdates {
   constructor({ home, current = config.VERSION, fetcher = fetch, openInstaller, onChange = () => {}, now = Date.now }) {
     this.home = home; this.current = current; this.fetcher = fetcher; this.openInstaller = openInstaller; this.onChange = onChange; this.now = now;
     this.state = { status: 'idle', current, available: null, error: '' };
+    this.intervalMs = DESKTOP_UPDATE_INTERVAL_MS;
   }
   changed() { this.onChange({ ...this.state }); }
   async check({ force = false } = {}) {
@@ -41,10 +42,13 @@ export class DesktopUpdates {
   }
   async checkNow(force) {
     const path = join(this.home, 'desktop-updates.json');
-    const cache = await config.readJson(path, {});
+    let cache;
+    try { cache = await config.readJson(path, {}); } catch { cache = {}; }
+    if (!cache || typeof cache !== 'object' || Array.isArray(cache)) cache = {};
     const age = this.now() - cache.checkedAt;
-    if (!force && cache.current === this.current && Number.isFinite(age) && age >= 0 && age < DESKTOP_UPDATE_INTERVAL_MS) {
-      this.state = { status: cache.available ? 'available' : 'current', current: this.current, available: cache.available || null, error: '' }; this.changed(); return this.state;
+    if (!force && cache.current === this.current && Number.isFinite(age) && age >= 0 && age < this.intervalMs) {
+      const available = cache.available && updates.newerVersion(cache.available.version, this.current) ? cache.available : null;
+      this.state = { status: available ? 'available' : 'current', current: this.current, available, error: '' }; this.changed(); return this.state;
     }
     this.state.status = 'checking'; this.state.error = ''; this.changed();
     try {
@@ -93,6 +97,7 @@ export class DesktopUpdates {
       if (bytes[0] !== 77 || bytes[1] !== 90) throw new Error('Desktop update is not a Windows executable.');
       const directory = join(this.home, 'updates'); await mkdir(directory, { recursive: true });
       const path = join(directory, release.name); await writeFile(path, bytes);
+      if (!this.openInstaller) throw new Error('Opening installers is unavailable in this environment.');
       await this.openInstaller(path);
       this.state.status = 'installing'; this.changed(); return this.state;
     } catch (error) { this.state.status = 'error'; this.state.error = error.message; this.changed(); throw error; }

@@ -32,6 +32,9 @@ export const COMMANDS = [
   { name: '/fork', args: '[title]', description: 'Branch this conversation into a new session', group: 'Session', aliases: [] },
   { name: '/save', args: '', description: 'Save the current conversation', group: 'Session', aliases: [] },
   { name: '/export', args: '[path.md]', description: 'Choose an export folder and filename for this conversation', group: 'Session', aliases: [] },
+  { name: '/backup', args: '<path.json>', description: 'Save a verified conversation backup including archives and checkpoints', group: 'Session', aliases: [] },
+  { name: '/diagnostics', args: '', description: 'Show the latest model request, attempt, timing and request ID', group: 'Inspect', aliases: [] },
+  { name: '/import', args: '<path.json>', description: 'Restore a verified backup as a new conversation with approvals enabled', group: 'Session', aliases: [] },
   { name: '/history', args: '', description: 'Show recent conversation turns', group: 'Inspect', aliases: [] },
   { name: '/plan', args: '[show|clear|step; step]', description: 'Inspect or edit the saved task plan', group: 'Inspect', aliases: [] },
   { name: '/checkpoints', args: '', description: 'List automatic file checkpoints', group: 'Inspect', aliases: [] },
@@ -46,6 +49,7 @@ export const COMMANDS = [
   { name: '/retry', args: '', description: 'Continue from saved context after an error', group: 'Conversation', aliases: [] },
   { name: '/continue', args: '', description: 'Let the agent continue its current task', group: 'Conversation', aliases: [] },
   { name: '/goal', args: '[objective|status|pause|resume|clear]', description: 'Run a persistent goal with bounded automatic continuation', group: 'Conversation', aliases: [] },
+  { name: '/recap', args: '', description: 'Summarize conversation, changes, and remaining plan', group: 'Conversation', aliases: [] },
   { name: '/help', args: '', description: 'Browse available commands and keyboard shortcuts', group: 'Interface', aliases: [] },
   { name: '/clear', args: '', description: 'Clear the terminal display', group: 'Interface', aliases: [] },
   { name: '/theme', args: '[aurora|slate|ember|plain]', description: 'Choose and save terminal appearance', group: 'Interface', aliases: [] },
@@ -81,7 +85,7 @@ export function unknownCommandMessage(name, options) {
   const suggestions = suggestCommands(name, options);
   return 'Unknown command ' + name + '.' + (suggestions.length ? ' Did you mean ' + suggestions.join(', ') + '?' : ' Use /help.');
 }
-export const RUNNING_COMMANDS = new Set(['/status', '/usage', '/context', '/queue', '/help', '/skills', '/transcript', '/thinking', '/stop', '/exit', '/goal', '/hooks', '/permissions', '/subagents', '/plan', '/checkpoints', '/task-mode']);
+export const RUNNING_COMMANDS = new Set(['/recap', '/status', '/usage', '/context', '/queue', '/help', '/skills', '/transcript', '/thinking', '/stop', '/exit', '/goal', '/hooks', '/permissions', '/subagents', '/plan', '/checkpoints', '/task-mode']);
 export function commandCompletions(line, { providers = [], models = [], reasoningLevels = ['low', 'medium', 'high'], keys = [], sessions = [], mcpServers = [], skills = [], running = false } = {}) {
   if (!line.startsWith('/') || line.includes('\n')) return [];
   const split = line.indexOf(' ');

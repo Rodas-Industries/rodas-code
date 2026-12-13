@@ -37,7 +37,7 @@ function Dropdown({ anchor, close, children, className = '' }) {
 }
 
 export function ModelPicker({ state, call, close, anchor }) {
-  const [catalog, setCatalog] = useState(null), [query, setQuery] = useState(''), [index, setIndex] = useState(0), [error, setError] = useState(''), [loading, setLoading] = useState(true), [choosing, setChoosing] = useState(false);
+  const [catalog, setCatalog] = useState(() => ({ models: state.providers.flatMap(p => [...new Set([p.model, ...(p.enabledModels || [])].filter(Boolean))].map(id => ({ id, provider: p.name, providerLabel: p.label, protocol: p.modelProtocols?.[id] || p.protocol }))), errors: [] })), [query, setQuery] = useState(''), [index, setIndex] = useState(0), [error, setError] = useState(''), [loading, setLoading] = useState(true), [choosing, setChoosing] = useState(false);
   const mounted = useRef(true), list = useRef();
   const provider = state.session?.profile || state.activeProfile;
   const current = state.session?.model || state.providers.find(p => p.name === provider)?.model;

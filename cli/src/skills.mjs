@@ -1,5 +1,5 @@
-import { readdir, readFile, stat, realpath, mkdir, cp, rename, rm } from 'node:fs/promises';
-import { resolve, join, relative, isAbsolute } from 'node:path';
+import { readdir, readFile, writeFile, stat, realpath, mkdir, cp, rename, rm } from 'node:fs/promises';
+import { resolve, join, relative, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { dataDir } from './config.mjs';
@@ -7,6 +7,44 @@ import { WorkspaceTools, limitText } from './tools.mjs';
 
 const bundled = fileURLToPath(new URL('../skills/', import.meta.url));
 const validName = name => /^[a-z0-9][a-z0-9-]{0,63}$/.test(name);
+export const CREATE_SKILL_TOOL = {
+  name: 'create_skill',
+  description: 'Create a reusable workspace skill, or a user skill when no project is open. Requires explicit approval except in full access. Load $skill-creator guidance first. Does not overwrite existing skills or execute scripts.',
+  parameters: { type: 'object', properties: { name: { type: 'string' }, description: { type: 'string' }, instructions: { type: 'string' } }, required: ['name', 'description', 'instructions'], additionalProperties: false },
+};
+
+export async function createSkill(args, { cwd, session, authorize = async () => false, signal } = {}) {
+  try {
+    if (!args || Object.keys(args).some(key => !['name', 'description', 'instructions'].includes(key)) || ['name', 'description', 'instructions'].some(key => typeof args[key] !== 'string')) throw new Error('Use name, description, and instructions.');
+    const text = '---\nname: ' + JSON.stringify(args.name) + '\ndescription: ' + JSON.stringify(args.description) + '\n---\n\n' + args.instructions + '\n';
+    const meta = parseSkill(text);
+    if (text.length > 128000) throw new Error('Skill exceeds 128 KB.');
+    if (!await authorize(meta)) throw new Error('Skill creation was not approved.');
+    signal?.throwIfAborted();
+    const root = session?.chatOnly ? join(dataDir(), 'skills') : join(resolve(cwd), '.rodas', 'skills');
+    if (!session?.chatOnly) {
+      const workspace = await realpath(resolve(cwd));
+      let probe = root;
+      while (true) {
+        try {
+          if (!inside(workspace, await realpath(probe))) throw new Error('Skill directory escapes the workspace.');
+          break;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          probe = dirname(probe);
+        }
+      }
+    }
+    await mkdir(root, { recursive: true });
+    const actual = await realpath(root);
+    if (!session?.chatOnly && !inside(await realpath(resolve(cwd)), actual)) throw new Error('Skill directory escapes the workspace.');
+    const directory = join(actual, meta.name);
+    await mkdir(directory);
+    try { await writeFile(join(directory, 'SKILL.md'), text, { flag: 'wx', mode: 0o600 }); }
+    catch (error) { await rm(directory, { recursive: true, force: true }); throw error; }
+    return { text: 'Created $' + meta.name + ' at ' + join(directory, 'SKILL.md') + '. Load it with load_skill when needed.', isError: false };
+  } catch (error) { return { text: 'Error: ' + error.message, isError: true }; }
+}
 function scalar(value) {
   value = value.trim(); const quote = String.fromCharCode(39);
   if (value.startsWith(String.fromCharCode(34))) { try { return JSON.parse(value); } catch { throw new Error('Invalid quoted skill metadata.'); } }
