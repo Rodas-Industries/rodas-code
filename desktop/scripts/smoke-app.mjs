@@ -318,6 +318,18 @@ try {
   await click('Array.from(document.querySelectorAll("summary")).find(node => node.textContent.includes("Interrupted response saved"))');
   await click('document.querySelector(".background-task summary")');
   await writeFile(join(output, 'desktop-smoke-recovery.png'), (await window.webContents.capturePage()).toPNG());
+  backend.session = { ...backend.session, history: [...backend.session.history,
+    { role: 'user', text: 'Check chronological groups' },
+    { role: 'assistant', text: 'First inspection', native: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'First reasoning step' }] }], model: 'preview-model' },
+    { role: 'tool', name: 'read_file', text: 'First result', callId: 'chronology-one' },
+    { role: 'assistant', text: 'Second inspection', native: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'Second reasoning step' }] }], model: 'preview-model' },
+    { role: 'tool', name: 'search_files', text: 'Second result', callId: 'chronology-two' },
+    { role: 'assistant', text: 'Inspections finished', native: [{ type: 'reasoning', summary: [{ type: 'summary_text', text: 'Final reasoning step' }] }], model: 'preview-model' },
+  ] };
+  backend.emit('state', backend.view());
+  await waitFor(() => window.webContents.executeJavaScript('document.body.textContent.includes("Inspections finished")'), 'Chronological response renders');
+  const chronologicalTypes = await window.webContents.executeJavaScript('Array.from(Array.from(document.querySelectorAll(".response-group")).at(-1).querySelector(".assistant-content").children).filter(node => node.matches(".thinking,.tool-group,.response-step")).map(node => node.className)');
+  assert.deepEqual(chronologicalTypes, ['thinking', 'response-step', 'tool-group', 'thinking', 'response-step', 'tool-group', 'thinking', 'response-step']);
   const updateBytes = Buffer.from('MZsmoke-installer');
   const { createHash } = await import('node:crypto');
   const digest = createHash('sha256').update(updateBytes).digest('hex');

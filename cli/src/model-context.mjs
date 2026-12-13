@@ -1,10 +1,11 @@
 export const DEFAULT_CONTEXT_WINDOW = 128000;
-export const CONTEXT_CATALOG_DATE = '2026-12-07';
+export const CONTEXT_CATALOG_DATE = '2026-12-13';
 const openai = 'https://developers.openai.com/api/docs/models/';
 const google = 'https://ai.google.dev/gemini-api/docs/models/';
 const claude = 'https://platform.claude.com/docs/en/models/overview';
 const rule = (models, contextWindow, source, extra = {}) => ({ models, contextWindow, source, ...extra });
 export const CONTEXT_MODELS = [
+  rule(['gpt-6.3-astra'], 1050000, openai + 'gpt-6.3-astra', { inputTokenLimit: 922000, outputTokenLimit: 128000 }),
   rule(['gpt-6.2-sol', 'gpt-6.2-astra'], 1050000, openai + 'gpt-6.2-sol', { inputTokenLimit: 922000 }),
   rule(['gpt-6.1-sol'], 1050000, openai + 'gpt-6.1-sol'),
   rule(['gpt-5.4', 'gpt-5.4-pro'], 1050000, openai + 'gpt-5.4'),

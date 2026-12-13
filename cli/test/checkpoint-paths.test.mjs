@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { realpath, symlink, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { CheckpointStore } from '../src/checkpoints.mjs';
+import { newSession } from '../src/session.mjs';
+import { WorkspaceTools } from '../src/tools.mjs';
+import { workspace } from './helpers.mjs';
+
+test('checkpoint restore accepts canonical and legacy aliased roots but rejects another workspace', async t => {
+  const root = await workspace(t), cwd = await realpath(await workspace(t));
+  const previous = process.env.RODAS_HOME;
+  process.env.RODAS_HOME = join(root, 'home');
+  t.after(() => { if (previous === undefined) delete process.env.RODAS_HOME; else process.env.RODAS_HOME = previous; });
+  const alias = join(root, 'project-alias');
+  await symlink(cwd, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const session = newSession({ name: 'fixture', model: 'fixture', protocol: 'responses' }, cwd);
+  const store = new CheckpointStore({ session, cwd: alias, persist: async () => {} });
+  const id = await store.capture('file.txt', 'before', 'after');
+  const record = JSON.parse(await readFile(store.file(id), 'utf8'));
+  assert.equal(record.cwd, cwd);
+  record.cwd = alias;
+  await writeFile(store.file(id), JSON.stringify(record));
+  await writeFile(join(cwd, 'file.txt'), 'after');
+  const tools = new WorkspaceTools({ cwd, mode: 'auto-edit' });
+  const canonical = new CheckpointStore({ session, cwd, persist: async () => {} });
+  const other = await workspace(t);
+  await assert.rejects(new CheckpointStore({ session, cwd: other, persist: async () => {} }).undo(new WorkspaceTools({ cwd: other, mode: 'auto-edit' }), id), /Invalid checkpoint/);
+  assert.equal(await readFile(join(cwd, 'file.txt'), 'utf8'), 'after');
+  await canonical.undo(tools, id);
+  assert.equal(await readFile(join(cwd, 'file.txt'), 'utf8'), 'before');
+});

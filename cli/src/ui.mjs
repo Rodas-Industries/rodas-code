@@ -2,7 +2,7 @@ import { listenKeys, hasKeyReader } from './terminal.mjs';
 import { VERSION } from './config.mjs';
 import { select, compose } from './input.mjs';
 import { TaskInput } from './task-input.mjs';
-import { TranscriptPanel, visibleHistory } from './transcript.mjs';
+import { TranscriptPanel, visibleHistory, toolBatchStarts } from './transcript.mjs';
 import { changePreview } from './changes.mjs';
 import { THEMES, markdown, panel, formatDuration, workSummary } from './presentation.mjs';
 import { TerminalScreen } from './screen.mjs';
@@ -59,7 +59,9 @@ export class UI {
     this.history = [...new Set(history.filter(turn => turn.role === 'user' && turn.text?.trim()).map(turn => turn.text).reverse())].slice(0, 100);
     this.line();
     if (!history.length) this.info('No saved messages in this conversation.');
-    for (const turn of history) {
+    const batches = toolBatchStarts(history);
+    for (const [index, turn] of history.entries()) {
+      if (batches.has(index)) this.info('Tool batch · ' + batches.get(index) + ' calls · Ctrl+T details');
       if (turn.role === 'tool') {
         this.line('  ' + this.c('36', '◇') + ' ' + this.c('1', clean(turn.name || 'Tool')) + ' · ' + this.c(turn.isError ? '31' : '32', turn.isError ? '×' : '✓'));
         this.info(clean(turn.text || '').split('\n')[0].slice(0, 160));
@@ -104,11 +106,31 @@ export class UI {
     if (answer === null) return null;
     return /^y(es)?$/i.test(answer?.trim() || '');
   }
-  tool(name, detail) { this.toolStarted = Date.now(); if (this.taskInput) { this.taskInput.card(name, detail ? [clean(detail).slice(0, 160)] : []); return; } this.line(`  ${this.c('36', '◇')} ${this.c('1', clean(name))}${detail ? '  ' + this.muted(clean(detail).slice(0, 160)) : ''}`); }
+  tool(name, detail) { if (this.batch && this.taskInput) return; this.toolStarted = Date.now(); if (this.taskInput) { this.taskInput.card(name, detail ? [clean(detail).slice(0, 160)] : []); return; } this.line(`  ${this.c('36', '◇')} ${this.c('1', clean(name))}${detail ? '  ' + this.muted(clean(detail).slice(0, 160)) : ''}`); }
   result(ok, detail) {
+    if (this.batch && this.taskInput) return;
     const elapsed = this.toolStarted ? ' · ' + formatDuration(Date.now() - this.toolStarted, { precise: true }) : '';
     if (this.taskInput) { const card = this.taskInput.cards.at(-1); if (card) { card.title += ` · ${ok ? '✓' : '×'}${elapsed}`; card.lines.push(clean(detail).slice(0, 160)); this.taskInput.controls?.schedule(); } this.toolStarted = null; return; }
     this.line(`  ${this.muted('└')} ${this.c(ok ? '32' : '31', ok ? '✓' : '×')} ${this.muted(clean(detail).slice(0, 160) + elapsed)}`); this.toolStarted = null;
+  }
+  toolBatch(batch) {
+    this.batch = batch?.total > 1 ? batch : null;
+    if (!this.batch) return;
+    if (!this.taskInput) { if (batch.index === 0) this.info('Tool batch · ' + batch.total + ' calls'); return; }
+    if (batch.index === 0 || this.batchCard?.id !== batch.id || !this.taskInput.cards.includes(this.batchCard)) {
+      this.taskInput.card('Tool batch · 0/' + batch.total + ' complete · Ctrl+T details');
+      this.batchCard = this.taskInput.cards.at(-1); this.batchCard.id = batch.id;
+    }
+  }
+  toolBatchResult(call, result, batch) {
+    if (!batch || batch.total < 2 || !this.batchCard || !this.taskInput) return;
+    const card = this.batchCard;
+    const completed = batch.index + 1;
+    card.title = 'Tool batch · ' + completed + '/' + batch.total + ' complete · Ctrl+T details';
+    card.lines.push((result.isError ? '× ' : '✓ ') + clean(call.name) + ' · ' + clean(result.text || '').split('\n')[0].slice(0, 100));
+    card.lines = card.lines.slice(-3);
+    this.taskInput.controls?.schedule();
+    if (completed === batch.total) { this.batch = null; this.batchCard = null; }
   }
   startSpinner(label = 'Thinking') {
     if (this.taskInput) { this.taskInput.activity(label); return; }

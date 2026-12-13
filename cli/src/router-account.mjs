@@ -105,17 +105,22 @@ export class RouterAccount {
   refresh({ force = false } = {}) {
     if (this.closed || !this.url || this.state.status === 'disabled' || this.state.message === 'API key required') return Promise.resolve();
     if (this.pending) { if (force && !this.blocked) this.again = true; return this.pending; }
-    if (this.now() < this.nextAt && (!force || this.blocked)) return Promise.resolve();
+    if (this.now() < this.nextAt && (!force || this.blocked)) { this.scheduleRefresh(); return Promise.resolve(); }
     clearTimeout(this.timer);
     const identity = this.identity, controller = this.controller = new AbortController();
     this.pending = this.request(identity, controller).finally(() => {
       if (this.identity !== identity || this.controller !== controller || this.closed) return;
       this.pending = undefined;
       if (this.again && !this.blocked) { this.again = false; this.nextAt = 0; }
-      this.timer = setTimeout(() => { void this.refresh(); }, Math.max(1, this.nextAt - this.now()));
-      this.timer.unref?.();
+      this.scheduleRefresh();
     });
     return this.pending;
+  }
+  scheduleRefresh() {
+    clearTimeout(this.timer);
+    if (this.closed) return;
+    this.timer = setTimeout(() => { void this.refresh(); }, Math.max(1, this.nextAt - this.now()));
+    this.timer.unref?.();
   }
   async request(identity, controller) {
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs); timeout.unref?.();

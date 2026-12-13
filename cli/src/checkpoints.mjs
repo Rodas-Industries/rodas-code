@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { readFile, mkdir, rename, writeFile, rm, stat } from 'node:fs/promises';
+import { readFile, mkdir, rename, writeFile, rm, stat, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { atomicJson, dataDir, readJson } from './config.mjs';
 const digest = text => text === null ? null : createHash('sha256').update(text).digest('hex');
@@ -14,7 +14,7 @@ export class CheckpointStore {
   constructor({ session, cwd, persist }) { Object.assign(this, { session, cwd, persist }); }
   file(id) { if (!validId(this.session.id) || !validId(id)) throw new Error('Invalid checkpoint ID.'); return join(dataDir(), 'checkpoints', this.session.id, id + '.json'); }
   async capture(path, before, after) {
-    const id = randomUUID(), record = { version: 1, id, cwd: this.cwd, path, before, afterHash: digest(after), status: 'pending', at: new Date().toISOString() };
+    const id = randomUUID(), record = { version: 1, id, cwd: await realpath(this.cwd), path, before, afterHash: digest(after), status: 'pending', at: new Date().toISOString() };
     await atomicJson(this.file(id), record);
     (this.session.checkpoints ||= []).push({ id, path, status: 'pending', at: record.at });
     await this.persist(this.session);
@@ -27,7 +27,8 @@ export class CheckpointStore {
     const matches = id ? available.filter(item => item.id.startsWith(id)) : available.slice(-1);
     if (matches.length !== 1) throw new Error('Choose a unique checkpoint ID from /checkpoints.');
     const entry = matches[0], record = await readJson(this.file(entry.id));
-    if (record.version !== 1 || record.cwd !== this.cwd || record.path !== entry.path || !(record.before === null || typeof record.before === 'string')) throw new Error('Invalid checkpoint.');
+    if (record.version !== 1 || typeof record.cwd !== 'string' || record.path !== entry.path || !(record.before === null || typeof record.before === 'string')) throw new Error('Invalid checkpoint.');
+    if (await realpath(record.cwd) !== await realpath(this.cwd)) throw new Error('Invalid checkpoint.');
     const file = await tools.path(record.path, { writing: true });
     let current = null; try { current = (await tools.text(record.path)).text; } catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (digest(current) !== record.afterHash) throw new Error('File changed since this checkpoint. Undo refused to preserve newer work.');

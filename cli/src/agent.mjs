@@ -230,11 +230,12 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
 
       await persist(session);
       let batchError = modelHookErrors.get(answer);
-      for (const call of answer.calls) {
+      for (const [callIndex, call] of answer.calls.entries()) {
+        const batch = { id: answer.calls[0].id, index: callIndex, total: answer.calls.length };
 
         let result;
         try {
-          onTool(call);
+          onTool(call, batch);
           if (batchError) throw batchError;
           if (signal?.aborted) result = { text: 'Cancelled before execution.', isError: true };
           else {
@@ -267,7 +268,7 @@ async function runTurn({ profile, session, prompt, cwd, mode = 'ask', maxSteps =
         } catch (error) { batchError ||= error; result = { text: error.message, isError: true }; }
         session.history.push({ role: 'tool', callId: call.id, name: call.name, ...result });
         await persist(session);
-        try { onResult(call, result); } catch (error) { batchError ||= error; }
+        try { onResult(call, result, batch); } catch (error) { batchError ||= error; }
         if (call.name === 'update_goal' && !result.isError) onGoal(session.goal);
         if (call.name === 'update_plan' && !result.isError) onPlan(session.plan);
         if (!batchError && !signal?.aborted) { try { await emitHook('tool.after', { call, result }); } catch (error) { batchError = error; } }

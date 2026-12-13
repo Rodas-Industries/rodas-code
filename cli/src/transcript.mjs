@@ -19,10 +19,22 @@ function nativeCalls(native) {
 export function visibleHistory(session) {
   return [...(session.compactions || []).flatMap(item => item.history || []), ...(session.history || [])].filter(turn => !turn.compacted);
 }
+export function toolBatchStarts(history = []) {
+  const starts = new Map();
+  for (let index = 0; index < history.length; index++) {
+    if (history[index].role !== 'tool') continue;
+    const start = index;
+    while (history[index + 1]?.role === 'tool') index++;
+    if (index > start) starts.set(start, index - start + 1);
+  }
+  return starts;
+}
 export function transcriptText(session, { thinking = true } = {}) {
   const history = visibleHistory(session);
+  const batches = toolBatchStarts(history);
   const lines = [];
-  for (const turn of history) {
+  for (const [index, turn] of history.entries()) {
+    if (batches.has(index)) lines.push('◇ Tool batch · ' + batches.get(index) + ' calls');
     if (turn.interruptedResponse) {
       lines.push('◇ Interrupted response saved', turn.interruptedResponse.text || '(No response text)');
       if (thinking && turn.interruptedResponse.thinking) lines.push('Thinking', turn.interruptedResponse.thinking);

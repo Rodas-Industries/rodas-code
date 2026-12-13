@@ -46,7 +46,10 @@ for (const protocol of ['messages', 'responses', 'chat-completions', 'gemini', '
       res.end(streaming ? wire(protocol, data) : JSON.stringify(data));
     });
     const profile = { name: 'batch', protocol, model: 'batch-model', baseUrl }, session = newSession(profile, cwd);
-    await runAgent({ profile, session, prompt: 'Create two independent files', cwd, mode: 'auto-edit', persist: async () => {} });
+    const started = [], finished = [];
+    await runAgent({ profile, session, prompt: 'Create two independent files', cwd, mode: 'auto-edit', persist: async () => {}, onTool: (_call, batch) => started.push(batch), onResult: (_call, _result, batch) => finished.push(batch) });
+    assert.deepEqual(started, [{ id: 'tool_1', index: 0, total: 2 }, { id: 'tool_1', index: 1, total: 2 }]);
+    assert.deepEqual(finished, started);
     assert.equal(requests, 2, 'Only one tool-batch request and one final-answer request');
     assert.equal(await readFile(join(cwd, 'first.txt'), 'utf8'), 'first'); assert.equal(await readFile(join(cwd, 'second.txt'), 'utf8'), 'second');
     assert.deepEqual(session.history.map(turn => turn.role), ['user', 'assistant', 'tool', 'tool', 'assistant']);

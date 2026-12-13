@@ -6,7 +6,7 @@ import { width, clip, listenKeys, LiveRegion, readKeys } from '../src/terminal.m
 import { commandCompletions, COMMANDS, canonicalCommand } from '../src/commands.mjs';
 import { MessageQueue } from '../src/queue.mjs';
 import { fileChange } from '../src/changes.mjs';
-import { wrapText } from '../src/transcript.mjs';
+import { wrapText, transcriptText } from '../src/transcript.mjs';
 import { THEMES, markdown, panel, activityRows, formatDuration, workSummary } from '../src/presentation.mjs';
 import { routerAccountHud } from '../src/router-account.mjs';
 
@@ -22,6 +22,25 @@ function terminal(t, { columns = 84, rows = 24 } = {}) {
   return { ui, input, output, key, type, text: () => transcript };
 }
 const paint = () => new Promise(resolve => setImmediate(resolve));
+
+test('tool batches share a progress card and keep transcript request boundaries', async t => {
+  const term = terminal(t), task = term.ui.startTaskInput({ controller: new AbortController(), onSubmit() {} });
+  t.after(() => task.close());
+  for (let index = 0; index < 2; index++) {
+    const batch = { id: 'batch', index, total: 2 };
+    term.ui.toolBatch(batch); term.ui.tool('read_file', index + '.txt');
+    term.ui.result(true, 'Read file'); term.ui.toolBatchResult({ name: 'read_file' }, { text: 'Read file' }, batch);
+  }
+  assert.equal(task.cards.length, 1);
+  assert.match(task.cards[0].title, /2\/2 complete/);
+  assert.equal(task.cards[0].lines.length, 2);
+  const text = transcriptText({ history: [{ role: 'assistant', text: 'Inspect' }, { role: 'tool', name: 'read_file' }, { role: 'tool', name: 'list_files' }, { role: 'assistant', text: 'Next message' }, { role: 'tool', name: 'search_files' }] });
+  assert.equal(text.match(/Tool batch/g).length, 1);
+  assert.ok(text.indexOf('Tool batch') < text.indexOf('Next message'));
+  term.ui.toolBatch({ id: 'single', index: 0, total: 1 }); term.ui.tool('search_files', 'query'); term.ui.result(true, 'Found');
+  assert.equal(task.cards.length, 2);
+  task.close();
+});
 
 test('router account balances appear in the pinned header and composer and refresh without typing', async t => {
   const term = terminal(t, { columns: 80 }); let balance = 12.5;

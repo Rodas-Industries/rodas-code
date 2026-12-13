@@ -555,18 +555,20 @@ async function start(argv, { ui, mcp, leases, backgroundTasks, updates, lifecycl
           ui.stopSpinner(); emit({ type: 'text.delta', text });
           if (!flags.json) { if (interactive && ui.modelText) ui.modelText(text); else { textOutput.write(clean(text)); wrote = true; } }
         },
-        onTool: call => {
+        onTool: (call, batch) => {
           ui.stopSpinner(); ui.finishResponse?.(); finishLine(); emit({ type: 'tool.started', name: call.name, id: call.id, arguments: call.arguments });
           if (!flags.json) {
             const external = mcp.tools.get(call.name);
             ui.taskInput?.activity?.('Running ' + call.name);
+            ui.toolBatch?.(batch);
             ui.tool(external ? `${external.server} / ${external.original}` : call.name, call.arguments.path || call.arguments.command || call.arguments.tool || call.arguments.task_id || '');
           }
         },
-        onResult: (call, result) => {
+        onResult: (call, result, batch) => {
           emit({ type: 'tool.completed', name: call.name, id: call.id, ...result });
           if (!flags.json) ui.result(!result.isError, result.text.split('\n')[0]);
           if (!flags.json && result.change) ui.fileChange?.(result.change);
+          if (!flags.json) ui.toolBatchResult?.(call, result, batch);
         },
         onDiagnostics: diagnostics => {
           if (diagnostics.interruptedResponse && !flags.json) {

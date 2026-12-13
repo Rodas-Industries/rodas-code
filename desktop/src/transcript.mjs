@@ -20,3 +20,18 @@ export function toolBatches(turns = []) {
   }
   return batches;
 }
+
+export function responseSections(turns = []) {
+  const sections = [];
+  let tools;
+  for (const [index, turn] of turns.entries()) {
+    if (turn.role === 'tool' || turn.role === 'assistant' && !turn.text?.trim() && !turn.thinking) {
+      if (!tools) { tools = { type: 'tools', key: index, turns: [] }; sections.push(tools); }
+      tools.turns.push(turn);
+    } else {
+      tools = undefined;
+      sections.push({ type: 'message', key: index, turn });
+    }
+  }
+  return sections.filter(section => section.type !== 'tools' || section.turns.some(turn => turn.role === 'tool'));
+}

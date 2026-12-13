@@ -168,16 +168,38 @@ test('429 respects retry timing including HTTP dates even for forced refreshes',
 });
 
 test('background polling coalesces refreshes and stops cleanly on close', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1800000000000 });
   let requests = 0, changed = 0;
   const account = service(t, { intervalMs: 20, onChange: () => changed++, fetcher: async () => { requests++; return Response.json(payload()); } });
   account.setProfile(profile());
   await Promise.all([account.refresh(), account.refresh(), account.refresh()]);
   assert.equal(requests, 1);
-  for (let attempt = 0; requests < 2 && attempt < 100; attempt++) await wait(10);
-  assert.ok(requests >= 2);
+  t.mock.timers.tick(19);
+  assert.equal(requests, 1);
+  t.mock.timers.tick(1);
+  await account.pending;
+  assert.equal(requests, 2);
   account.close(); const count = requests, events = changed;
-  await wait(60); await account.refresh({ force: true }); account.setProfile(profile());
+  t.mock.timers.tick(60); await account.refresh({ force: true }); account.setProfile(profile());
   assert.equal(requests, count); assert.equal(changed, events); assert.equal(account.auth, undefined);
+});
+
+test('an early polling timer rearms instead of stopping balance updates', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 1800000000000, requests = 0;
+  const account = service(t, { now: () => now, intervalMs: 20, fetcher: async () => { requests++; return Response.json(payload()); } });
+  account.setProfile(profile()); await account.refresh();
+  now += 19;
+  t.mock.timers.tick(20);
+  assert.equal(requests, 1);
+  now++;
+  t.mock.timers.tick(1);
+  await account.pending;
+  assert.equal(requests, 2);
+  now += 20;
+  t.mock.timers.tick(20);
+  await account.pending;
+  assert.equal(requests, 3);
 });
 
 test('slow account checks time out without blocking inference and abort when disposed', async t => {

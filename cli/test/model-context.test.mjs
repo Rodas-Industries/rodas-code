@@ -6,6 +6,20 @@ import { collectModels, modelTarget } from '../src/models.mjs';
 import { defaults, loadConfig, validateProfile } from '../src/config.mjs';
 import { discoverModels } from '../src/providers.mjs';
 import { workspace } from './helpers.mjs';
+import { reasoningCapabilities } from '../src/reasoning-config.mjs';
+
+test('GPT-6.3 Astra recognizes its input budget, reasoning levels, snapshots and provider overrides', () => {
+  for (const model of ['gpt-6.3-astra', 'openai/gpt-6.3-astra', 'gpt-6.3-astra-2026-12-11']) {
+    const profile = { model, protocol: 'responses' };
+    const info = contextInfo({ profile, session: { history: [] } });
+    assert.equal(info.window, 1050000);
+    assert.equal(info.budget, 922000);
+    assert.equal(info.fallback, false);
+  }
+  assert.deepEqual(reasoningCapabilities({ model: 'gpt-6.3-astra', protocol: 'responses' }).levels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(modelContext({ model: 'gpt-6.3-astra', modelContexts: { 'gpt-6.3-astra': { contextWindow: 262144 } } }).window, 262144);
+  assert.equal(modelContext({ model: 'gpt-6.3-astra', contextWindow: 65536 }).window, 65536);
+});
 
 test('named frontier models and smaller models use documented context defaults', () => {
   const cases = {
